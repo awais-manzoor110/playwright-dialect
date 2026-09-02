@@ -32,20 +32,48 @@ Node 18+ and the target project's own Playwright. That is the whole prerequisite
 has zero dependencies, so there is no `npm install`, and CI asserts that none creep in. No other
 agent skill, no MCP server, no Python.
 
+Three commands, and the middle one is yours — copy them one at a time rather than as a block,
+because `cd` is the step nobody shares.
+
+**1. Clone the kit, outside the project it will serve.** Anywhere will do; `~/dev` is habit, not
+a requirement. Keep the path — step 3 needs it.
+
 ```bash
 git clone https://github.com/awais-manzoor110/playwright-dialect.git ~/dev/playwright-dialect
+```
+
+**2. Go to the project you want tests in.** Your path, not this one.
+
+```bash
 cd ~/work/your-app
+```
+
+**3. Point the kit at it.** The `.` is the project you are standing in; the long path is wherever
+step 1 put the kit.
+
+```bash
 node ~/dev/playwright-dialect/init.js .
 ```
 
-On Windows PowerShell, `~` is not expanded for arguments to `git` or `node`, so write the paths
-out in full — otherwise you get a literal `~` directory inside whatever you were `cd`'d into:
+<details>
+<summary><b>Windows PowerShell</b> — same three steps, with the paths written out</summary>
+
+PowerShell does not expand `~` in arguments to `git` or `node`, so a literal `~` directory
+appears inside whatever you were `cd`'d into. Use `$HOME` or a full path:
 
 ```powershell
 git clone https://github.com/awais-manzoor110/playwright-dialect.git $HOME\dev\playwright-dialect
+```
+
+```powershell
 cd C:\work\your-app
+```
+
+```powershell
 node $HOME\dev\playwright-dialect\init.js .
 ```
+
+</details>
 
 It asks two questions — [which mode](#two-modes), and [which language](#the-language-question)
 new tests should be written in — then reads your suite and writes
@@ -66,7 +94,7 @@ so `init.js . --team` after a local run converts cleanly.
 | `--ts` / `--js` | answer the language question without the prompt (`--language ts\|js` is the same) |
 | `--language auto` | drop a previous language pin and go back to matching the suite |
 | `--yes` | take every default and ask nothing |
-| `--hook` | wire the pre-write hook in local mode — team mode always wires it |
+| `--hook` | **recommended** — wire the pre-write hook in local mode; team mode always wires it |
 | `--scaffold <Feature>` | also generate a first spec and page object, in your dialect |
 | `--no-link` | local mode: skip the `~/.claude/skills` link |
 | `--gitignore` | local mode: ignore via `.gitignore` instead of `.git/info/exclude` |
@@ -96,7 +124,7 @@ So the rules are split in two, and only one half is shipped:
 |  | Examples | Where it comes from |
 |---|---|---|
 | **Invariants** | no XPath, no hard waits, no positional keys, locators don't escape the page object, no committed credentials | This kit. Enforced mechanically. |
-| **Dialect** | JS or TS, method naming, required hooks, fixture names, tags, test-id format, `id` vs `pwid`, auth strategy, data strategy, file layout | **Your repo.** Detected, never assumed. |
+| **Dialect** | JS or TS, spec file naming (`.spec.`, `.e2e.`, whatever your `testMatch` says), method naming, required hooks, fixture names, tags, test-id format, `id` vs `pwid`, auth strategy, data strategy, file layout | **Your repo.** Detected, never assumed. |
 
 A kit that can't tell these apart has to guess, and it guesses in the direction of whoever wrote
 it last.
@@ -117,6 +145,12 @@ it last.
 | Tag a new test                  | @smoke, in the test title                                 |
 | Hooks a new spec must carry     | beforeEach: loginPage.signIn()                            |
 ```
+
+Which files it reads as tests comes from your config: the default `.spec.` / `.test.` naming
+plus whatever `testMatch` declares, so a suite named `*.e2e.ts` is read as a suite rather than as
+an empty one. Two patterns are declined on purpose, and the report says when: a setup project's
+(`auth.setup.ts` drives the page directly by design, and spec rules would flag it), and one that
+narrows tests down by extension alone (`**/*.ts` matches `fixtures.ts` just as readily).
 
 Every row is derived from counted evidence, and the rest of the file shows the counts so you can
 see how much it had to go on. Frequency is the point: a hook in 2/2 specs is reported as
@@ -143,10 +177,15 @@ node ~/dev/playwright-dialect/checks/scaffold.js . Orders          # print
 node ~/dev/playwright-dialect/checks/scaffold.js . Orders --write   # create
 ```
 
-The same command produces TypeScript with `[pwid="…"]` selectors, a `P` method suffix, your
-fixture barrel and your `beforeEach` in one project — and plain JavaScript with `#id` selectors,
-no suffix and direct page-object construction in another. CI asserts that both outputs pass the
-invariant checks.
+The same command produces TypeScript with `[pwid="…"]` selectors, a `P` method suffix
+(`submitOrderP`), your fixture barrel and your `beforeEach` in one project — and plain
+JavaScript with `#id` selectors, no suffix and direct page-object construction in another. CI
+asserts that both outputs pass the invariant checks.
+
+Suffixes are read in two shapes: a trailing `_segment` (`submitOrder_ui`) and a lone trailing
+capital (`submitOrderP`). A trailing camelCase *word* is deliberately not one, because nearly
+every method name ends in a noun — `clickSaveButton` and `clickCancelButton` would otherwise
+report `Button` as a house convention at full confidence.
 
 ## The language question
 
@@ -261,7 +300,11 @@ it. A test run should never be the reason your app's behaviour changed.
 1. **Before the write.** `hooks/pre-write.js` is a Claude Code `PreToolUse` hook. It reconstructs
    the content the pending `Write`/`Edit` would produce, runs the invariants over it, and exits 2
    with the specific violations if any — so the agent fixes them before anything reaches disk.
-   In local mode `init.js --hook` wires it into `.claude/settings.local.json` (never committed);
+   Worth wiring: it is the difference between an agent that learns the rule before the file
+   lands and one that has to be corrected after. It costs one `node` process per write, analyses
+   only files that read as a spec or page object, and exits 0 on any internal error, so a broken
+   check can never wedge a session. In local mode `init.js --hook` wires it into
+   `.claude/settings.local.json` (never committed);
    team mode wires it into the committed `.claude/settings.json` without being asked, pointed at
    the vendored copy. By hand in `~/.claude/settings.json` covers every project at once.
 2. **On demand.** `node checks/check-specs.js <path>` — twelve rules, all invariant-level, none of
