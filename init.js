@@ -257,11 +257,11 @@ function copySkillIntoProject() {
 function vendorChecker() {
   const destination = join(target, VENDOR_DIR);
   mkdirSync(join(destination, "lib"), { recursive: true });
-  for (const file of ["lib/tokenize.js", "lib/rules.js", "lib/walk.js", "check-specs.js"]) {
+  for (const file of ["lib/tokenize.js", "lib/rules.js", "lib/spec-pattern.js", "lib/walk.js", "check-specs.js"]) {
     cpSync(join(KIT, "checks", file), join(destination, file));
   }
   // pre-write.js reaches up into ../checks/lib in the kit; vendored, lib/ is a sibling.
-  const hook = readFileSync(join(KIT, "hooks", "pre-write.js"), "utf8").replace("../checks/lib/rules.js", "./lib/rules.js");
+  const hook = readFileSync(join(KIT, "hooks", "pre-write.js"), "utf8").replace(/\.\.\/checks\/lib\//g, "./lib/");
   writeFileSync(join(destination, "pre-write.js"), hook, "utf8");
   // Its own type:module, so the vendored copy works whether or not the host project is ESM.
   writeFileSync(

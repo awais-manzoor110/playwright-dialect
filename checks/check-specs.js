@@ -12,6 +12,7 @@
 
 import { readFileSync } from "node:fs";
 import { analyse, classify } from "./lib/rules.js";
+import { matcherFor } from "./lib/spec-pattern.js";
 import { walk } from "./lib/walk.js";
 
 const argv = process.argv.slice(2);
@@ -19,7 +20,11 @@ const asJson = argv.includes("--json");
 const quiet = argv.includes("--quiet");
 const roots = argv.filter((a) => !a.startsWith("--"));
 
-const files = (roots.length ? roots : ["."]).flatMap((root) => walk(root));
+const targets = roots.length ? roots : ["."];
+const files = targets.flatMap((root) => walk(root));
+// One config lookup for the run, from the first target — a single invocation is always scoped
+// to one project. Falls back to the default infixes when the project declares no testMatch.
+const { isSpec } = matcherFor(targets[0]);
 let specs = 0;
 let pageObjects = 0;
 /** @type {{file:string,line:number,rule:string,severity:string,message:string}[]} */
@@ -27,7 +32,7 @@ let findings = [];
 
 for (const file of files) {
   const source = readFileSync(file, "utf8");
-  const kind = classify(file, source);
+  const kind = classify(file, source, isSpec);
   if (kind === null) continue;
   if (kind === "spec") specs += 1;
   else pageObjects += 1;
