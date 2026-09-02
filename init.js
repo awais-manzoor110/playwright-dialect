@@ -30,7 +30,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const KIT = dirname(fileURLToPath(import.meta.url));
@@ -187,20 +187,60 @@ async function chooseLanguage(detected, specCount) {
 }
 
 // ---- skill availability ----------------------------------------------------
+// A copy is the last resort, and it has to be recognisable as ours on the next run so it can be
+// refreshed rather than mistaken for something the user put there by hand.
+const COPY_MARKER = ".playwright-dialect-copy";
+
+/**
+ * Point ~/.claude/skills/<skill> at the kit. A symlink is the goal — it tracks the kit, so
+ * `git pull` in the kit updates the skill. Windows only grants symlink rights to an elevated
+ * shell or one with Developer Mode enabled, so fall back to a directory junction (no privilege
+ * needed, same effect) and, failing that, to a copy that the next run refreshes.
+ */
 function linkSkillForMe() {
   mkdirSync(dirname(SKILL_LINK), { recursive: true });
   let current = null;
+  let isCopy = false;
   try {
     current = lstatSync(SKILL_LINK).isSymbolicLink() ? resolve(dirname(SKILL_LINK), readlinkSync(SKILL_LINK)) : SKILL_LINK;
+    isCopy = current === SKILL_LINK && existsSync(join(SKILL_LINK, COPY_MARKER));
   } catch {
     current = null;
   }
   if (current === SKILL_SOURCE) return done.push(`Skill already linked: ${SKILL_LINK}`);
+  if (isCopy) return copySkillForMe("Refreshed");
   if (current !== null) {
     return notes.push(`${SKILL_LINK} already exists and points at ${current}. Leaving it alone — remove it and re-run if you meant to replace it.`);
   }
-  symlinkSync(SKILL_SOURCE, SKILL_LINK, "dir");
-  done.push(`Linked the skill for you: ${SKILL_LINK} → ${SKILL_SOURCE}`);
+
+  try {
+    symlinkSync(SKILL_SOURCE, SKILL_LINK, "dir");
+    return done.push(`Linked the skill for you: ${SKILL_LINK} → ${SKILL_SOURCE}`);
+  } catch (error) {
+    // Only a permission refusal is worth working around; anything else is a real failure.
+    if (!["EPERM", "EACCES", "ENOSYS"].includes(error.code)) throw error;
+  }
+  try {
+    // A junction is Windows' unprivileged directory link. The type is ignored on POSIX, where
+    // this second attempt simply fails the same way the first did and we fall through to a copy.
+    symlinkSync(SKILL_SOURCE, SKILL_LINK, "junction");
+    return done.push(`Linked the skill for you: ${SKILL_LINK} → ${SKILL_SOURCE} (junction — Windows refused a symlink)`);
+  } catch (error) {
+    notes.push(`Your account cannot create links here (${error.code}), so the skill was copied instead of linked. Enable Developer Mode on Windows, or run the shell as administrator, if you would rather have a link that tracks the kit.`);
+  }
+  copySkillForMe("Copied");
+}
+
+/** @param {"Copied" | "Refreshed"} verb */
+function copySkillForMe(verb) {
+  rmSync(SKILL_LINK, { recursive: true, force: true });
+  cpSync(SKILL_SOURCE, SKILL_LINK, { recursive: true });
+  writeFileSync(
+    join(SKILL_LINK, COPY_MARKER),
+    `Copied from ${SKILL_SOURCE} by init.js. Re-run init.js to refresh; delete this file to keep local edits.\n`,
+    "utf8",
+  );
+  done.push(`${verb} the skill into ${SKILL_LINK} — a copy, so re-run init.js after updating the kit`);
 }
 
 function copySkillIntoProject() {
@@ -441,6 +481,13 @@ function summarise() {
 
 const mode = await chooseMode();
 console.log(`playwright-dialect init — ${mode} mode\n  kit:     ${KIT}\n  project: ${target}\n`);
+
+// The kit sitting inside the project is almost always an accident — a shell that did not expand
+// `~` when cloning, leaving a literal `~` directory here. It matters because the detector reads
+// every spec under the project, and the kit's own example specs would then be read as yours.
+if (KIT.startsWith(`${target}${sep}`)) {
+  notes.push(`The kit is inside the project (${relative(target, KIT)}). Move it somewhere outside this repo and re-run, otherwise the kit's example specs are read as this project's tests. A literal "~" directory usually means a shell that did not expand the tilde — clone with an explicit path such as C:\\Users\\<you>\\dev\\playwright-dialect.`);
+}
 
 if (mode === "local" && !flag("no-link")) linkSkillForMe();
 else if (mode === "local") notes.push("Skipped the symlink step (--no-link).");

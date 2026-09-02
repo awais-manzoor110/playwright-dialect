@@ -38,6 +38,15 @@ cd ~/work/your-app
 node ~/dev/playwright-dialect/init.js .
 ```
 
+On Windows PowerShell, `~` is not expanded for arguments to `git` or `node`, so write the paths
+out in full — otherwise you get a literal `~` directory inside whatever you were `cd`'d into:
+
+```powershell
+git clone https://github.com/awais-manzoor110/playwright-dialect.git $HOME\dev\playwright-dialect
+cd C:\work\your-app
+node $HOME\dev\playwright-dialect\init.js .
+```
+
 It asks two questions — [which mode](#two-modes), and [which language](#the-language-question)
 new tests should be written in — then reads your suite and writes
 `.claude/playwright-conventions.md`. Both default to the safe answer, so pressing Enter twice is
@@ -59,7 +68,7 @@ so `init.js . --team` after a local run converts cleanly.
 | `--yes` | take every default and ask nothing |
 | `--hook` | wire the pre-write hook in local mode — team mode always wires it |
 | `--scaffold <Feature>` | also generate a first spec and page object, in your dialect |
-| `--no-link` | local mode: skip the `~/.claude/skills` symlink |
+| `--no-link` | local mode: skip the `~/.claude/skills` link |
 | `--gitignore` | local mode: ignore via `.gitignore` instead of `.git/info/exclude` |
 
 ### Day to day
