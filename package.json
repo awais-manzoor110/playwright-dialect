@@ -1,0 +1,23 @@
+{
+  "name": "playwright-dialect",
+  "version": "0.1.0",
+  "description": "A Playwright authoring kit for AI agents that reads a project's conventions instead of imposing its own.",
+  "author": "Awais Manzoor (https://github.com/awais-manzoor110)",
+  "type": "module",
+  "private": false,
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "check": "node checks/check-specs.js",
+    "check:clean": "node checks/check-specs.js examples/clean",
+    "check:violations": "node checks/check-violations.js",
+    "check:drift": "node checks/check-drift.js",
+    "detect": "node checks/detect-conventions.js",
+    "test": "node checks/check-drift.js && node checks/check-specs.js examples/clean && node checks/check-violations.js && node checks/check-scaffold.js",
+    "check:scaffold": "node checks/check-scaffold.js"
+  },
+  "dependencies": {},
+  "devDependencies": {}
+}
