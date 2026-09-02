@@ -14,7 +14,9 @@
 // must never wedge the session.
 
 import { readFileSync } from "node:fs";
+import { dirname } from "node:path";
 import { analyse, classify } from "../checks/lib/rules.js";
+import { matcherFor } from "../checks/lib/spec-pattern.js";
 
 function readStdin() {
   try {
@@ -59,9 +61,13 @@ try {
   if (!/^(Write|Edit|MultiEdit)$/.test(toolName)) process.exit(0);
 
   const projected = projectedContent(toolName, payload.tool_input ?? payload.toolInput ?? {});
-  if (!projected || classify(projected.filePath, projected.source) === null) process.exit(0);
+  if (!projected) process.exit(0);
+  // The project's own testMatch, found by walking up from the file being written — otherwise a
+  // suite that names its tests anything but *.spec.* is never checked at all.
+  const { isSpec } = matcherFor(dirname(projected.filePath));
+  if (classify(projected.filePath, projected.source, isSpec) === null) process.exit(0);
 
-  const findings = analyse(projected);
+  const findings = analyse({ ...projected, isSpecPath: isSpec });
   const errors = findings.filter((f) => f.severity === "error");
   const warnings = findings.filter((f) => f.severity === "warning");
 
