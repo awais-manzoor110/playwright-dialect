@@ -1,0 +1,56 @@
+# CI for the KIT ITSELF — only useful if you publish this repo to GitHub.
+# The kit is local-only by default, so this lives in templates/ and runs nowhere until you:
+#   mkdir -p .github/workflows && cp templates/kit-ci.yml .github/workflows/ci.yml
+# Locally, `npm test` runs exactly the same checks.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # The kit has no dependencies; the point of the matrix is to prove that stays true on
+        # every Node a teammate might have.
+        node: [18, 20, 22, 24]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Drift lints (docs, rules, fixtures and scripts still describe each other)
+        run: node checks/check-drift.js
+
+      - name: Known-good fixture must pass
+        run: node checks/check-specs.js examples/clean
+
+      - name: Known-bad fixture must fail on exactly its annotated rules
+        run: node checks/check-violations.js
+
+      - name: Generated code must satisfy the invariants, in both languages
+        run: node checks/check-scaffold.js
+
+      - name: Detector runs clean on a real layout
+        run: node checks/detect-conventions.js examples/clean --print > /dev/null
+
+      - name: Pre-write hook blocks a violating write
+        run: |
+          set -euo pipefail
+          payload='{"tool_name":"Write","tool_input":{"file_path":"tests/x.spec.ts","content":"import { test } from \"@playwright/test\";\ntest(\"t\", async ({ page }) => { await page.waitForTimeout(1); });\n"}}'
+          if printf '%s' "$payload" | node hooks/pre-write.js; then
+            echo "hook allowed a hard wait — it must exit 2" >&2
+            exit 1
+          fi
+          echo "hook correctly refused the write"
+
+      - name: No stray .mjs, no dependencies
+        run: |
+          set -euo pipefail
+          test -z "$(find . -name '*.mjs' -not -path './.git/*')" || { echo "found .mjs files" >&2; exit 1; }
+          node -e "const p=require('./package.json'); if(Object.keys(p.dependencies||{}).length||Object.keys(p.devDependencies||{}).length){console.error('dependencies crept in');process.exit(1)}"
