@@ -20,25 +20,30 @@ const PAGE_ACTIONS =
 const CREDENTIAL_KEY = /(password|passwd|pwd|secret|token|apikey|api_key|credential|private_key)\s*[:=]\s*$/i;
 
 /**
+ * `isSpecPath` comes from lib/spec-pattern.js and carries the project's own `testMatch`. It is
+ * consulted LAST, so a broad pattern like `**\/*.ts` cannot reclassify a page object as a spec,
+ * and a project that declares nothing behaves exactly as it did before.
  * @param {string} filePath
  * @param {string} source
+ * @param {((path: string) => boolean)} [isSpecPath]
  * @returns {"spec" | "page-object" | null}
  */
-export function classify(filePath, source) {
+export function classify(filePath, source, isSpecPath) {
   const normalised = filePath.split("\\").join("/");
   if (TEST_FILE.test(normalised)) return "spec";
   if (!CODE_FILE.test(normalised)) return null;
   const directory = normalised.slice(0, normalised.lastIndexOf("/") + 1);
   if (PAGE_OBJECT_PATH.test(directory)) return "page-object";
-  return PAGE_OBJECT_CONTENT.test(source) ? "page-object" : null;
+  if (PAGE_OBJECT_CONTENT.test(source)) return "page-object";
+  return isSpecPath?.(normalised) ? "spec" : null;
 }
 
 /**
- * @param {{ filePath: string, source: string, kind?: "spec" | "page-object" | null }} input
+ * @param {{ filePath: string, source: string, kind?: "spec" | "page-object" | null, isSpecPath?: (path: string) => boolean }} input
  * @returns {{ file: string, line: number, rule: string, severity: "error" | "warning", message: string }[]}
  */
-export function analyse({ filePath, source, kind }) {
-  const role = kind ?? classify(filePath, source);
+export function analyse({ filePath, source, kind, isSpecPath }) {
+  const role = kind ?? classify(filePath, source, isSpecPath);
   if (role === null) return [];
 
   const t = tokenize(source);
