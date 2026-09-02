@@ -15,8 +15,9 @@
     "check:violations": "node checks/check-violations.js",
     "check:drift": "node checks/check-drift.js",
     "detect": "node checks/detect-conventions.js",
-    "test": "node checks/check-drift.js && node checks/check-specs.js examples/clean && node checks/check-violations.js && node checks/check-scaffold.js",
-    "check:scaffold": "node checks/check-scaffold.js"
+    "test": "node checks/check-drift.js && node checks/check-specs.js examples/clean && node checks/check-violations.js && node checks/check-scaffold.js && node checks/check-detect.js",
+    "check:scaffold": "node checks/check-scaffold.js",
+    "check:detect": "node checks/check-detect.js"
   },
   "dependencies": {},
   "devDependencies": {}

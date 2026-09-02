@@ -39,6 +39,9 @@ jobs:
       - name: Detector runs clean on a real layout
         run: node checks/detect-conventions.js examples/clean --print > /dev/null
 
+      - name: Detector reads a dialect that is not the default one
+        run: node checks/check-detect.js
+
       - name: Pre-write hook blocks a violating write
         run: |
           set -euo pipefail
