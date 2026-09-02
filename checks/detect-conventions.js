@@ -11,11 +11,14 @@
 // Anything below the "END GENERATED" marker in an existing out file is preserved verbatim,
 // so hand-written facts (run commands, gotchas) survive regeneration.
 //
-// Dependency-free on purpose: drop it into any project and run it with plain node.
+// No npm dependencies on purpose: point it at any project and run it with plain node. The one
+// thing it does not re-implement is spec discovery — lib/spec-pattern.js owns that, so the
+// detector, the checker and the pre-write hook can never disagree about what a test file is.
 // It is a pattern-matcher, not a parser — it reports counts so a reader can judge confidence.
 
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, sep } from "node:path";
+import { specMatcher } from "./lib/spec-pattern.js";
 
 const SKIP_DIRS = new Set([
   "node_modules", ".git", "dist", "build", "out", "coverage", ".next", ".nuxt", ".svelte-kit",
@@ -145,15 +148,54 @@ function stripComment(line) {
   return line;
 }
 
+/**
+ * Line on which the call whose `(` sits at `lines[start][open]` closes. Quote- and
+ * comment-aware, so a brace inside a string or a `//` note cannot shift the count.
+ * @param {string[]} lines @param {number} start @param {number} open
+ * @returns {number} the closing line, or `start` if the parentheses never balance.
+ */
+function callEndLine(lines, start, open) {
+  if (open < 0) return start;
+  let depth = 0;
+  let quote = null;
+  let block = false;
+  for (let ln = start; ln < lines.length && ln < start + 200; ln += 1) {
+    const text = lines[ln];
+    for (let i = ln === start ? open : 0; i < text.length; i += 1) {
+      const char = text[i];
+      if (block) {
+        if (char === "*" && text[i + 1] === "/") { block = false; i += 1; }
+        continue;
+      }
+      if (quote) {
+        if (char === "\\") i += 1;
+        else if (char === quote) quote = null;
+        continue;
+      }
+      if (char === '"' || char === "'" || char === "`") { quote = char; continue; }
+      if (char === "/" && text[i + 1] === "/") break;
+      if (char === "/" && text[i + 1] === "*") { block = true; i += 1; continue; }
+      if (char === "(") depth += 1;
+      else if (char === ")") {
+        depth -= 1;
+        if (depth === 0) return ln;
+      }
+    }
+    // A template literal spanning lines keeps `quote` set; that is correct, keep scanning.
+  }
+  return start;
+}
+
 /** Facts the project *declares* in playwright.config.* beat anything inferred from the tests. */
 function readPlaywrightConfig() {
   const names = ["ts", "mts", "cts", "js", "mjs", "cjs"].map((ext) => join(root, `playwright.config.${ext}`));
   const found = names.find((candidate) => existsSync(candidate));
-  if (!found) return { file: null };
+  if (!found) return { file: null, source: null };
   const text = readFileSync(found, "utf8");
   const pick = (key) => text.match(new RegExp(`${key}\\s*:\\s*["'\`]([^"'\`]+)`))?.[1];
   return {
     file: relative(root, found) || found,
+    source: text,
     testIdAttribute: pick("testIdAttribute"),
     testDir: pick("testDir"),
     testMatch: pick("testMatch"),
@@ -171,8 +213,10 @@ const config = readPlaywrightConfig();
 const testIdAttr = config.testIdAttribute ?? "data-testid";
 
 const files = walk(root);
-const specFiles = files.filter((f) => TEST_FILE.test(f));
-const pageObjectFiles = files.filter((f) => {
+const declared = specMatcher(config.source);
+const relPath = (f) => relative(root, f).split(sep).join("/");
+
+function isPageObject(f) {
   if (TEST_FILE.test(f)) return false;
   const rel = relative(root, f);
   if (PO_PATH.test(dirname(rel))) return true;
@@ -181,7 +225,13 @@ const pageObjectFiles = files.filter((f) => {
   } catch {
     return false;
   }
-});
+}
+
+// A file is a spec if it carries the default `.spec.`/`.test.` infix, or if the project's own
+// testMatch claims it — and, for that second case, is not already a page object, so a wide
+// pattern such as `**/*.ts` cannot swallow the page objects it also matches.
+const pageObjectFiles = files.filter(isPageObject);
+const specFiles = files.filter((f) => TEST_FILE.test(f) || (declared.isSpec(relPath(f)) && !isPageObject(f)));
 
 /** Auth, data and isolation live in support files that are neither specs nor page objects. */
 function scanSupportFiles(allFiles, stats) {
@@ -235,7 +285,7 @@ const stats = {
   tags: new Map(),
   testIdSamples: new Map(),
   methodPrefixes: new Map(),
-  methodSuffixLetters: new Map(),
+  methodSuffixes: new Map(),
   methodNames: [],
   poImports: new Map(),
   locatorStyles: new Map(),
@@ -257,11 +307,12 @@ for (const file of specFiles) {
   const rel = relative(root, file);
   const text = readFileSync(file, "utf8");
   const name = rel.split(sep).pop() ?? rel;
-  const match = name.match(TEST_FILE);
-  if (match) {
-    tally(stats.specExtensions, `.${match[2]}`);
-    tally(stats.specInfixes, `.${match[1]}.`);
-  }
+  // Read off the actual filename: `.spec.ts` and `.e2e.ts` are both dialect, and hardcoding the
+  // former is what made a testMatch suite report the wrong language and the wrong file name.
+  const extension = name.match(/(\.[cm]?[jt]sx?)$/i);
+  if (extension) tally(stats.specExtensions, extension[1].toLowerCase());
+  const infix = name.match(/\.([a-z0-9]+)\.[cm]?[jt]sx?$/i);
+  if (infix) tally(stats.specInfixes, `.${infix[1].toLowerCase()}.`);
   tally(stats.specDirs, dirname(rel).split(sep).slice(0, 3).join("/") || ".");
 
   for (const [, named, mod] of text.matchAll(/import\s+(?:([^;]*?)\s+from\s+)?["']([^"']+)["']/g)) {
@@ -290,11 +341,11 @@ for (const file of specFiles) {
     const hook = line.match(/test\.(beforeEach|afterEach|beforeAll|afterAll)\(\s*(?:(["'`])([^"'`]*)\2)?/);
     if (hook) {
       tally(stats.hooks, hook[1]);
-      // Stop at the hook callback's own closing `});` — a fixed line window bleeds into the
-      // test body below and misattributes its calls to the hook.
-      let end = i + 1;
-      while (end < lines.length && end < i + 25 && !/^\s*\}\s*\)\s*;?\s*$/.test(lines[end])) end += 1;
-      const window = lines.slice(i, end).join("\n");
+      // Bound the hook by balancing its own `(`. Looking for a lone `});` line instead misses
+      // the single-line form — `test.beforeEach(async ({ page }) => { ... });` closes on the
+      // hook's own line — and the scan then ran on into the test below, reporting that test's
+      // calls as hooks a new spec must carry.
+      const window = lines.slice(i, callEndLine(lines, i, line.indexOf("(", hook.index ?? 0)) + 1).join("\n");
       for (const [, call] of window.matchAll(/await\s+([\w$]+(?:\.[\w$]+)+)\s*\(/g)) {
         tally(stats.hookCalls, `${hook[1]}: ${call}()${hook[3] ? ` — "${hook[3]}"` : ""}`);
       }
@@ -341,8 +392,12 @@ for (const file of pageObjectFiles) {
       stats.methodNames.push(m[1]);
       const prefix = KNOWN_PREFIXES.find((p) => m[1].startsWith(p));
       tally(stats.methodPrefixes, prefix ?? `other: ${m[1].match(/^[a-z]+/)?.[0] ?? m[1]}`);
-      const suffixLetter = m[1].match(/[a-z0-9]([A-Z])$/);
-      if (suffixLetter) tally(stats.methodSuffixLetters, suffixLetter[1]);
+      // Two shapes only: a trailing `_segment` (`submitOrder_ui`) and a lone trailing capital
+      // (`submitOrderP`). A trailing camelCase *word* is deliberately not a candidate — almost
+      // every method name ends in one, so `clickSaveButton` and `clickCancelButton` would
+      // report `Button` as a house suffix at 100% confidence.
+      const suffix = m[1].match(/[a-z0-9](_[a-z0-9]+)$/i) ?? m[1].match(/[a-z0-9]([A-Z])$/);
+      if (suffix) tally(stats.methodSuffixes, suffix[1]);
     }
     if (/getByTestId\s*\(/.test(code)) tally(stats.locatorStyles, "getByTestId()");
     if (/getByRole\s*\(/.test(code)) tally(stats.locatorStyles, "getByRole()");
@@ -372,7 +427,7 @@ const totalMethods = stats.methodNames.length;
 
 /** kebab-case / camelCase / dotted (`app.page.ts`) — copied from whatever the project does. */
 function nameStyle(paths) {
-  const names = paths.map((f) => (f.split(sep).pop() ?? "").replace(TEST_FILE, "").replace(CODE_FILE, ""));
+  const names = paths.map((f) => (f.split(sep).pop() ?? "").replace(/(?:\.[a-z0-9]+)?\.[cm]?[jt]sx?$/i, ""));
   if (names.some((n) => /\.(page|component|section|screen)$/i.test(n))) return "dotted";
   if (names.some((n) => n.includes("-"))) return "kebab";
   return "camel";
@@ -381,7 +436,7 @@ function nameStyle(paths) {
 /** The one-line answers a writer actually needs, derived from the evidence above. */
 function decide() {
   const pickTop = (map) => top(map, 1)[0]?.[0] ?? null;
-  const suffixCandidate = top(stats.methodSuffixLetters, 1)[0];
+  const suffixCandidate = top(stats.methodSuffixes, 1)[0];
   const usesSuffix = suffixCandidate && totalMethods > 0 && suffixCandidate[1] / totalMethods >= 0.35;
   const detectedExtension = pickTop(stats.specExtensions) ?? (existsSync(join(root, "tsconfig.json")) ? ".ts" : ".js");
   const detectedLanguage = TS_EXTENSION.test(detectedExtension) ? "ts" : "js";
@@ -435,13 +490,13 @@ const languageNote = !decisions.languagePinned
 const pinComment = decisions.languagePinned
   ? `<!-- playwright-dialect:language=${decisions.language} — edit this line, or re-run with --language auto to go back to matching the suite -->\n`
   : "";
-const suffixTop = top(stats.methodSuffixLetters, 1)[0];
+const suffixTop = top(stats.methodSuffixes, 1)[0];
 const suffixRatio = suffixTop && totalMethods ? suffixTop[1] / totalMethods : 0;
 const suffixVerdict = suffixTop && suffixRatio >= 0.35
   ? `**yes — trailing \`${suffixTop[0]}\`** on ${suffixTop[1]}/${totalMethods} methods (${Math.round(suffixRatio * 100)}%). Match it on new methods.`
   : totalMethods === 0
     ? "_no page-object methods found — nothing to match._"
-    : `**no** — ${suffixTop ? `top trailing capital \`${suffixTop[0]}\` covers only ${Math.round(suffixRatio * 100)}%` : "no trailing-capital pattern"}. Do not invent one.`;
+    : `**no** — ${suffixTop ? `the most common trailing \`${suffixTop[0]}\` covers only ${Math.round(suffixRatio * 100)}%` : "no repeated suffix"}. Do not invent one.`;
 
 const hookRows = top(stats.hookCalls, 8).map(([k, v]) => {
   const share = specFiles.length ? Math.round((v / specFiles.length) * 100) : 0;
@@ -475,7 +530,7 @@ Counts are evidence, not law — where a row says "none found", the skill's gene
 ## Declared in playwright.config
 
 ${config.file
-  ? `| Fact | Value |\n|---|---|\n| Config file | \`${config.file}\` |\n| \`testIdAttribute\` | ${config.testIdAttribute ? `\`${config.testIdAttribute}\` — \`getByTestId()\` resolves this` : "_unset — `getByTestId()` resolves `data-testid`_"} |\n| \`testDir\` | ${config.testDir ? `\`${config.testDir}\`` : "_unset_"} |\n| \`testMatch\` | ${config.testMatch ? `\`${config.testMatch}\`` : "_unset (default `**/*.@(spec|test).?(c|m)[jt]s?(x)`)_"} |\n| Projects | ${config.projects.length ? config.projects.map((n) => `\`${n}\``).join(", ") : "_none named_"} |\n| \`baseURL\` | ${config.hasBaseURL ? "set — specs may use relative paths" : "_unset — page objects need absolute URLs_"} |`
+  ? `| Fact | Value |\n|---|---|\n| Config file | \`${config.file}\` |\n| \`testIdAttribute\` | ${config.testIdAttribute ? `\`${config.testIdAttribute}\` — \`getByTestId()\` resolves this` : "_unset — `getByTestId()` resolves `data-testid`_"} |\n| \`testDir\` | ${config.testDir ? `\`${config.testDir}\`` : "_unset_"} |\n| \`testMatch\` | ${config.testMatch ? `\`${config.testMatch}\`` : "_unset (default `**/*.@(spec|test).?(c|m)[jt]s?(x)`)_"} |\n| Files counted as specs | ${declared.patterns.length ? `\`.spec.\`/\`.test.\` plus ${declared.patterns.map((x) => `\`${x}\``).join(", ")}` : "`.spec.` / `.test.` naming"}${declared.ignored.length ? ` — ${declared.ignored.map((x) => `\`${x}\``).join(", ")} ignored as too broad to tell a test from a fixture file` : ""} |\n| Projects | ${config.projects.length ? config.projects.map((n) => `\`${n}\``).join(", ") : "_none named_"} |\n| \`baseURL\` | ${config.hasBaseURL ? "set — specs may use relative paths" : "_unset — page objects need absolute URLs_"} |`
   : "_no playwright.config.* found at the scanned root._"}
 
 ## Files
