@@ -403,4 +403,4 @@ anything the detector can answer does not belong in it.
 
 ---
 
-Built by **Awais Manzoor** — [github.com/awais-manzoor110](https://github.com/awais-manzoor110).
+Built by **Awais Manzoor** — [github.com/awais-manzoor110](https://github.com/awais-manzoor110). Released under the [MIT License](LICENSE).
