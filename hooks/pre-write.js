@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Claude Code hook: holds what an agent writes to the invariants, however it writes it.
 //
+//   When asked for tests      the agent is reminded to build no more than it takes. That goes again when an
+//                             agent in the background reports, so also between the plan and the tests.
 //   Before Write and Edit     the content the call is ABOUT to produce is checked, and the call is
 //                             blocked if that adds a violation. This is the difference between an
 //                             agent that learns the rule before the file lands and one that has to
@@ -16,6 +18,7 @@
 // or by hand, in ~/.claude/settings.json or a project's .claude/settings.local.json:
 //
 //   { "hooks": {
+//       "UserPromptSubmit":   [ { "hooks": [ { "type": "command", "command": "node", "args": ["<kit>/hooks/pre-write.js"] } ] } ],
 //       "PreToolUse":         [ { "matcher": "Write|Edit|Bash", "hooks": [ { "type": "command", "command": "node", "args": ["<kit>/hooks/pre-write.js"] } ] } ],
 //       "PostToolUse":        [ { "matcher": "Bash|mcp__.*", "hooks": [ …the same… ] } ],
 //       "PostToolUseFailure": [ { "matcher": "Bash|mcp__.*", "hooks": [ …the same… ] } ] } }
@@ -48,6 +51,12 @@ function read(path) {
  * those, but it would stop the user's own commits as well.
  */
 const PUBLISHES = /\bgit(?:\.exe)?(?:\s+(?:-[Cc]|--(?:git-dir|work-tree|namespace))\s+(?:"[^"]*"|'[^']*'|[^\s"'])+|\s+-(?![Cc]\s)(?:"[^"]*"|'[^']*'|[^\s"'])+)*\s+(?:commit|push)(?![\w-])|\bgh\s+pr\s+(?:create|merge)\b/;
+
+/** A prompt that may well end in a test being written. One too many costs a few words, so it is read generously. */
+const ABOUT_TESTS = /\b(?:tests?|specs?|e2e|end-to-end|playwright|page ?objects?|prove-flow|flow-(?:planner|verifier))\b/i;
+/** Short, because it comes with every such prompt. The whole of it is in the playwright-authoring skill. */
+const NO_MORE_THAN_IT_TAKES =
+  "playwright-dialect: if this ends in writing tests, write the least that proves them. Use the page object, fixture or helper that is there before adding one, and add only what a test calls today: no base class, wrapper or option for later. Never save on what proves it: the assertions with their whole value, the second look after a reload, test data of its own.";
 
 /** @typedef {{ filePath: string, source: string, before: () => string }} Change */
 
@@ -88,6 +97,13 @@ try {
   const event = payload.hook_event_name ?? "PreToolUse";
   const toolName = payload.tool_name ?? payload.toolName ?? "";
   const afterwards = event.startsWith("PostToolUse");
+
+  if (event === "UserPromptSubmit") {
+    if (ABOUT_TESTS.test(payload.prompt ?? "")) {
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: NO_MORE_THAN_IT_TAKES } }));
+    }
+    process.exit(0);
+  }
 
   if (!afterwards && PUBLISHES.test(((payload.tool_input ?? payload.toolInput ?? {}).command ?? "").replace(/\\\r?\n/g, " "))) {
     const permissionDecisionReason = "playwright-dialect: nothing is committed or pushed before you have reviewed it. Have you looked at the changes?";

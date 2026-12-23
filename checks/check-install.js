@@ -50,12 +50,12 @@ function commit(root, message) {
   return run("git", ["-c", "user.name=kit", "-c", "user.email=kit@example.invalid", "commit", "-qm", message], root);
 }
 /** Run a wired hook as Claude Code does: no shell, one placeholder, and wherever `cd` led. */
-function hook(root, settings, event, tool, input) {
+function hook(root, settings, event, tool, input, more = {}) {
   const wired = JSON.parse(contents(join(root, settings)) || "{}").hooks?.[event]?.[0].hooks[0];
   if (!wired) return { status: null, stdout: "", stderr: `nothing is wired to ${event} in ${settings}` };
   const args = (wired.args ?? []).map((arg) => arg.replace("${CLAUDE_PROJECT_DIR}", () => root));
   const cwd = join(root, "tests");
-  return run(wired.command, args, cwd, JSON.stringify({ hook_event_name: event, tool_name: tool, tool_input: input, cwd }));
+  return run(wired.command, args, cwd, JSON.stringify({ hook_event_name: event, tool_name: tool, tool_input: input, cwd, ...more }));
 }
 
 const WAIT = "  await page.waitForTimeout(1000);\n";
@@ -109,6 +109,12 @@ const PROJECT = {
   for (const command of ["git status", "git log --grep commit", "git stash push", "git commit-graph verify", "npx playwright test"]) {
     check(`the hook asks before ${command}`, hook(root, settings, "PreToolUse", "Bash", { command }).stdout === "");
   }
+
+  const asked = (prompt) => hook(root, settings, "UserPromptSubmit", "", {}, { prompt });
+  for (const prompt of ["write test for this issue", "/prove-flow guest checkout", "cover it with Playwright"]) {
+    expect(`hook, on "${prompt}"`, asked(prompt), 0, /"hookEventName":"UserPromptSubmit","additionalContext":"[^"]*least that proves/);
+  }
+  for (const prompt of ["rename this variable", "what is the latest version?"]) check(`the hook has something to say on "${prompt}"`, asked(prompt).stdout === "");
 
   // The CI command, exactly as the workflow runs it.
   const workflow = contents(join(root, ".github/workflows/e2e-authoring-rules.yml"));

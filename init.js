@@ -84,6 +84,7 @@ const VENDORED = [
 /** The contracts the planner writes. Not in `.claude`, where an agent has to ask before every write. */
 const CONTRACTS = "playwright-flows";
 const HOOK_EVENTS = {
+  UserPromptSubmit: null, // knows no matcher: the hook reads the prompt itself
   PreToolUse: "Write|Edit|MultiEdit|Bash|PowerShell",
   // Nothing says up front which files a command or an MCP tool will write, so those come after.
   PostToolUse: "Bash|PowerShell|mcp__.*",
@@ -364,7 +365,7 @@ function wireHook(mode) {
     // An earlier version did not look at commands before they ran.
     for (const entry of entries) if (entry?.matcher === "Write|Edit|MultiEdit" && JSON.stringify(entry.hooks ?? "").includes("pre-write.js")) entry.matcher = matcher;
     const wired = entries.flatMap((entry) => entry?.hooks ?? []).find((h) => `${h?.command} ${h?.args}`.includes("pre-write.js"));
-    if (!wired) entries.push({ matcher, hooks: [{ type: "command", command: "node", args: [script] }] });
+    if (!wired) entries.push({ ...(matcher && { matcher }), hooks: [{ type: "command", command: "node", args: [script] }] });
     // From an earlier run: the kit may have moved since, or be called in a way that breaks on a space.
     else if (/^node( "?[^"]*pre-write\.js"?)?$/.test(wired.command)) Object.assign(wired, { command: "node", args: [script] });
   }
