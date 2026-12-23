@@ -1,0 +1,42 @@
+# <The flow, such as "Place an order">
+
+<!--
+What this flow promises its user, written down before any test is. Ask for tests and the planner writes it, or
+copy it to playwright-flows/<flow>.md yourself. Then:
+
+    node <kit>/checks/verify-flow.js --contract playwright-flows/<flow>.md --check   # is it complete?
+    node <kit>/checks/verify-flow.js --contract playwright-flows/<flow>.md           # do the tests prove it?
+
+A test belongs to a scenario when its title contains the scenario's title.
+-->
+
+- **Who:** <who does this, and in what state: signed in, with two items in the cart>
+- **Goal:** <what they want to have when it is over>
+
+## <what the test proves, such as "a placed order is still in the history after a reload">
+
+- **Do:** <the steps, as the user takes them>
+- **See:** <what is on the page right away, in its own words and numbers>
+- **Lasts:** <where the result can still be found later: after a reload, or by the next person who needs it>
+- **Request:** <POST /api/orders>
+- **Catches:** <the bug that would slip through without this test>
+
+<!--
+**Lasts:** is held against the test. Unless it starts with "nothing", the test has to reload, open another page or
+come back as another user after the request, and check there.
+
+**Request:** is what gets broken to see whether the test notices. A query counts when you write it, as in
+POST /ajax.php?action=save. After it, in brackets:
+
+    (once)        it must happen exactly once, whatever the user clicks
+    (refused)     the app, or a mock in the test, says no, and that is the point
+    (read-only)   it calculates or reads, although it is not a GET
+    (never sent)  the point is that the app does not even ask
+    none          the scenario needs no request at all
+
+Nothing can be broken in the last two, so someone has to read those tests.
+-->
+
+## Not tested
+
+<What was left out, and why. Questions only the team can answer belong here too.>
