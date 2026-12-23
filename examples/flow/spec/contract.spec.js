@@ -31,6 +31,24 @@ test.describe("Keep the promises", () => {
     await ordersPage.expectListToMention(name);
   });
 
+  test("accepted: the payment is kept with the order", async ({ ordersPage }) => {
+    const name = `order-${randomUUID()}`;
+    await ordersPage.open();
+    await ordersPage.placeOrder(name);
+    await ordersPage.expectOrderPlaced();
+    await ordersPage.open();
+    await ordersPage.expectOrderPaid(name);
+  });
+
+  test("rejected: the payment is taken for granted", async ({ ordersPage }) => {
+    const name = `order-${randomUUID()}`;
+    await ordersPage.open();
+    await ordersPage.placeOrder(name);
+    await ordersPage.expectOrderPlaced();
+    await ordersPage.open();
+    await ordersPage.expectOrderListed(name);
+  });
+
   test("accepted: a declined card is named as the reason", async ({ ordersPage }) => {
     await ordersPage.open();
     const [paid, unpaid] = [`order-${randomUUID()}`, `unpaid-${randomUUID()}`];

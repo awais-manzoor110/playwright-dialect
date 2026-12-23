@@ -6,7 +6,7 @@
 //      the app: a mocked save proves nothing.
 //   2. The request that matters is broken, and the test has to go red every time:
 //        a save      fails, and then answers "saved" while saving nothing; with (once), is also
-//                    saved twice
+//                    saved twice; with (with payment), is also kept without its payment
 //        a read      fails, and then answers with other names and numbers
 //        a refusal   is accepted after all, whether the app refused it or a mock in the test did
 //      One more healthy run goes in among these: a test that fails there too has noticed nothing.
@@ -52,7 +52,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseContract, parseRequest, scenarioOf } from "./lib/flow-contract.js";
-import { absenceNote, faultsFor, isTestHost, judgeBroken, judgeHealthy, repliesTo } from "./lib/flow-rules.js";
+import { absenceNote, faultsFor, isTestHost, judgeBroken, judgeHealthy, partOf, repliesTo } from "./lib/flow-rules.js";
 
 const PROBE = fileURLToPath(new URL("./lib/flow-probe.js", import.meta.url));
 
@@ -250,6 +250,7 @@ if (scenarios === null || covered.size > 0) {
       nth: request.nth,
       read: request.save === false,
       move: request.move,
+      part: partOf(mode),
       // How a refused request looks when it succeeds is something only the other tests can show.
       runs: (kind === "accept" ? [...healthy.values()].flatMap((others) => repliesTo({ key: request.key, nth: 0 }, others)) : replies).slice(0, 2),
     }));

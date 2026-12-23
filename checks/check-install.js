@@ -139,7 +139,7 @@ const PROJECT = {
   expect("the copied generator", node(join(tools, "scaffold.js"), [".", "Invoices"], root), 0, /class InvoicesPage/);
   check("the skills or agents were not copied", ["skills/prove-flow/SKILL.md", "agents/playwright-dialect/flow-planner.md", "agents/playwright-dialect/flow-verifier.md"].every((path) => existsSync(join(root, ".claude", path))));
   cpSync(join(KIT, "examples/flow/playwright-flows"), join(root, "playwright-flows"), { recursive: true });
-  expect("the copied verifier, on a contract", node(join(tools, "verify-flow.js"), ["--contract", "playwright-flows", "--check"], root), 0, /11 scenario\(s\), complete/);
+  expect("the copied verifier, on a contract", node(join(tools, "verify-flow.js"), ["--contract", "playwright-flows", "--check"], root), 0, /13 scenario\(s\), complete/);
   expect("the copied verifier, on the bare template", node(join(tools, "verify-flow.js"), ["--contract", "../team/.playwright-dialect/templates/flow-contract.md", "--check"], root), 2, /not complete yet/);
   check("CI does not hold the tests to the flow contracts", contents(join(root, ".github/workflows/e2e-tests.yml")).includes("verify-flow.js --contract playwright-flows"));
   check("the adapter guides were not copied, although the skill points at them", existsSync(join(root, ".playwright-dialect/adapters/test-attribute.md")));

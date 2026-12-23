@@ -245,6 +245,45 @@ export function doubledReply(text, marks) {
   return found ? JSON.stringify(doubled) : null;
 }
 
+/** `with payment`, as a contract puts it → `payment`: what has to be kept along with the record. */
+export const partOf = (mode = "") => /^with ([\w-]+)$/.exec(mode)?.[1] ?? null;
+
+/**
+ * A later reply in which a record that was saved lacks one part, such as an order without its payment.
+ * That is the bug where one call has to save two things, and only one of them lands. Other records
+ * keep theirs, or a test that looks at the wrong one would seem to notice. Null when there is no such part in it.
+ * @param {string} text @param {string} part @param {string[]} marks what the record is known by; none means any record
+ */
+export function withoutPart(text, part, marks) {
+  let gone = 0;
+  const isObject = (value) => value !== null && typeof value === "object";
+  const isEmpty = (value) => value === null || value === "" || value === false || (Array.isArray(value) && value.length === 0);
+  const isMark = (value) => marks.includes(String(value));
+  const mentions = (value) => (isObject(value) ? Object.values(value).some(mentions) : isMark(value));
+  /** Is it about this record, rather than a list with this record somewhere in it? */
+  const isAbout = (value) => !Array.isArray(value) && Object.values(value).some((v) => (isObject(v) ? isAbout(v) : isMark(v)));
+  const each = (value, change) => (Array.isArray(value) ? value.map((v) => change(v)) : Object.fromEntries(Object.entries(value).map(([k, v]) => [k, change(v, k)])));
+  const strip = (value, key) => {
+    if (key === part && !isEmpty(value)) {
+      gone += 1;
+      return Array.isArray(value) ? [] : typeof value === "boolean" ? false : null;
+    }
+    return isObject(value) ? each(value, strip) : value;
+  };
+  const visit = (value, key) => {
+    if (!isObject(value)) return value;
+    if (key === part && Array.isArray(value) && value.some(mentions)) {
+      gone += 1; // rows of their own, that say which record they belong to
+      return value.filter((row) => !mentions(row));
+    }
+    const before = gone;
+    const inside = each(value, visit);
+    return gone === before && isAbout(value) ? strip(value) : inside;
+  };
+  const reply = (marks.length > 0 ? visit : strip)(parse(text));
+  return gone > 0 ? JSON.stringify(reply) : null;
+}
+
 // ---- verdicts -------------------------------------------------------------
 
 const verdict = (kind) => (reason, note = "") => ({ verdict: kind, reason, note });
@@ -263,6 +302,7 @@ const FAULTS = {
   fail: "fails",
   lose: "only pretends to save",
   twice: "is saved twice",
+  partial: "is kept without its other part",
   wrong: "answers with other names and numbers",
   accept: "is accepted after all",
 };
@@ -272,7 +312,7 @@ export function faultsFor(request, mode = "") {
   if (wasRefused(request)) return ["accept"];
   if (!succeeded(request)) return ["fail"];
   if (request.save === false) return ["fail", "wrong"];
-  return mode === "once" ? ["fail", "lose", "twice"] : ["fail", "lose"];
+  return mode === "once" ? ["fail", "lose", "twice"] : partOf(mode) ? ["fail", "lose", "partial"] : ["fail", "lose"];
 }
 
 /** The checks a test makes after the request once it has gone to look again: a reload, another page, another user. */
@@ -372,6 +412,7 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
   const seen = {};
   const notes = [];
   const faults = faultsFor(request, mode);
+  const part = partOf(mode);
   const intact = runs.filter((r) => r.repeat >= faults.length);
   const fell = intact.find((r) => ["failed", "timedOut"].includes(r.status));
   const noProof =
@@ -386,6 +427,9 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
       if (runs.some((r) => r.repeat === index && r.turnedAway)) {
         notes.push(`The app turns a second copy of ${key} away itself, and no list the page read later held the record, so nothing shows whether the test would notice two. Make sure it counts them.`);
         continue;
+      }
+      if (fault === "partial") {
+        return noProof || unproven(`After ${key}, the page was never sent a "${part}" of that record, so there was none to leave out. Use the name it has in the app's own replies, and have the test open a page that fetches it.`);
       }
       return noProof || unproven(
         `${key} was not sent again when the test was re-run, so it could not be broken.${assumed}`,
@@ -402,6 +446,7 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
         fail: `${key} failed with a 500 and the test stayed green.`,
         lose: `${key} answered as if it had saved, but saved nothing, and the test stayed green.`,
         twice: `${key} was saved twice and the test stayed green.`,
+        partial: `${key} was saved without its ${part}, while its own reply said that all went well, and the test stayed green.`,
         wrong: `${key} answered with other names and numbers, and the test stayed green.`,
         accept: `${key} was accepted instead of refused, and the test stayed green.`,
       }[fault] +
@@ -410,6 +455,7 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
         ({
           lose: ` Either it never looks where the result is kept (after a reload, or as the next person who needs it), or it finds what an earlier run left there. If the request only reads or calculates, name it as "${key} (read-only)".`,
           twice: " Count the records it leaves behind.",
+          partial: ` Check the ${part} where it is kept as well: after a reload, or on the page that lists it.`,
           wrong: " Check what the page shows, not only that it shows something.",
         }[fault] ?? "") +
         assumed,
@@ -417,7 +463,8 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
   }
   if (noProof) return noProof;
   if (!intact.some((r) => r.status === "passed")) return unproven("It was not run on a healthy app among its broken runs, so nothing shows that it went red for the fault.");
-  const { fail, lose, accept: accepted } = seen;
+  const { fail, lose, partial, accept: accepted } = seen;
+  if (partial?.marks.length === 0) notes.push(`The reply to ${key} holds nothing to tell the new record by, so the ${part} was left out of every record.`);
   if (request.varies) notes.push(`${key} is not sent equally often in every run, so earlier saves were broken along with the last. See whether it went red at the step this is about.`);
   // The first red check ends a test, so what comes after it has not been seen to notice anything.
   const cutShort = [lose ?? accepted].find((run) => run && request.later?.length > 0 && !run.requests.some((r) => isNamed(r, named ?? key) && laterChecks(run, r).length > 0));
@@ -429,7 +476,7 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
   if (lose && isRedirect(request) && lose.checks <= fail.checks) {
     notes.push(`The app answers ${key} with a redirect, so a "saved" message comes from the server and was missing too. Make sure the test checks the saved record, not only that message.`);
   }
-  return accept(`Goes red when ${key} ${Object.keys(seen).map((fault) => FAULTS[fault]).join(", and when it ")}.`, notes.join(" "));
+  return accept(`Goes red when ${key} ${Object.keys(seen).map((fault) => FAULTS[fault].replace("other part", part ?? "")).join(", and when it ")}.`, notes.join(" "));
 }
 
 const ABSENCE = " A check that something is absent also passes on an empty page. Give the same user something that has to be there, check that first, and then that the other is not.";

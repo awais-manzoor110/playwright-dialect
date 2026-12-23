@@ -27,6 +27,22 @@
 - **Request:** `POST /api/orders` (once)
 - **Catches:** the same bug, if only the test counted
 
+## the payment is kept with the order
+
+- **Do:** type a name, press "Order"
+- **See:** "Order 1041 placed"
+- **Lasts:** after a reload the list says that the order is paid
+- **Request:** `POST /api/orders` (with payment)
+- **Catches:** the order is saved and its payment is not, so the customer is asked to pay again
+
+## the payment is taken for granted
+
+- **Do:** the same, but this test only looks whether the order is in the list
+- **See:** "Order 1041 placed"
+- **Lasts:** after a reload the list says that the order is paid
+- **Request:** `POST /api/orders` (with payment)
+- **Catches:** the same bug, if only the test looked at the payment
+
 ## a declined card is named as the reason
 
 - **Do:** place an order, then another with a card the bank declines
