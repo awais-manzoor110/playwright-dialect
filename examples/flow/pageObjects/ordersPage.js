@@ -24,6 +24,15 @@ export default class OrdersPage {
     await this.page.locator("#order-submit").dblclick();
   }
 
+  /** Other orders go first, as in an app that saves by itself. @param {string} name @param {number} others */
+  async placeOrderAfterOthers(name, others) {
+    for (let i = 0; i < others; i += 1) {
+      await this.placeOrder(`${name}-${i}`);
+      await this.expectOrderPlaced();
+    }
+    await this.placeOrder(name);
+  }
+
   /** The app is fine, but the page is told it is not. */
   async mockOutage() {
     await this.page.route("**/api/orders", (route) => (route.request().method() === "POST" ? route.fulfill({ status: 500 }) : route.continue()));

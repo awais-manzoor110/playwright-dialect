@@ -38,6 +38,15 @@ test.describe("Place an order", () => {
     await ordersPage.expectOrderListed(name);
   });
 
+  test("accepted: the app saves more often in one run than in the other", async ({ ordersPage }, { repeatEachIndex }) => {
+    const name = `order-${randomUUID()}`;
+    await ordersPage.open();
+    await ordersPage.placeOrderAfterOthers(name, 1 - (repeatEachIndex % 2));
+    await ordersPage.expectOrderPlaced();
+    await ordersPage.open();
+    await ordersPage.expectOrderListed(name);
+  });
+
   test.fail("accepted: a check for absence that is able to fail", async ({ ordersPage }) => {
     const name = `order-${randomUUID()}`;
     await ordersPage.open();
