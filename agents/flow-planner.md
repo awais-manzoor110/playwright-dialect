@@ -37,6 +37,9 @@ if this broke? Nobody means it is not worth a test. A heading that is visible is
 - A reported bug: the steps from the report, what should have happened under **See** and **Lasts**, and the bug
   itself under **Catches**. The title says how it should work, not what went wrong.
 - The goal itself, checked where the result is kept, not only in the message that says so.
+- What is saved along with it, when one request saves two things: the order and its payment. The page can say "paid" while only the
+  order was kept. A scenario of its own, with the field's name after the request: `POST /api/orders (with payment)`. Take the name
+  from what the app sends when the record is opened again, and see that a page shows it.
 - What the user gets wrong or the world refuses: a declined card, an invalid field, an expired session.
   What they had entered or chosen is still there afterwards.
 - What impatience does: a double click, a reload halfway, the back button after paying.

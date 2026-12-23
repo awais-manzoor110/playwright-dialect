@@ -408,6 +408,7 @@ node ~/.playwright-dialect/checks/verify-flow.js tests/checkout.spec.ts --projec
    |---|---|---|
    | saves something | it fails; then it answers "saved" while nothing was | a test that only looks at the success message |
    | may only save once | also: it is saved twice, or shown twice if the app refuses the second one | a test that never counts the records |
+   | saves two things at once, such as an order and its payment | also: the record comes back later without the second one, although the reply to the save said all went well | a test that never checks the second one |
    | reads something | it fails; then it answers with other names and numbers | a test that only checks that a list is visible |
    | is refused, by the app or by a mock | it is accepted after all | a test that accepts any message |
 
@@ -433,7 +434,7 @@ is wrong:
 | Flag | Effect |
 |---|---|
 | `--contract <file or folder>` | take the tests and their requests from a [flow contract](#the-contract) |
-| `--request "POST /api/orders"` | break this request; for GraphQL, `"POST /graphql PlaceOrder"`. `(once)`, `(refused)` and `(read-only)` can follow, as in a contract |
+| `--request "POST /api/orders"` | break this request; for GraphQL, `"POST /graphql PlaceOrder"`. `(once)`, `(with payment)`, `(refused)` and `(read-only)` can follow, as in a contract |
 | `--scenario "<title>"` | only this scenario of the contract, such as one whose test you changed; repeat it for more |
 | `--test-host <host>` | this host is a test environment |
 | `--repeat <n>` | healthy runs per test, 3 by default. More of them find more tests that fail now and then |
@@ -442,7 +443,7 @@ is wrong:
 Anything else goes to `playwright test`. When one Chromium project has all the tests, only that one is
 used, because three browsers prove no more than one. Name others with `--project`.
 
-**How long it takes** is the number of runs times the length of your test: five for a save, six for one marked `(once)`, two when there is nothing
+**How long it takes** is the number of runs times the length of your test: five for a save, six for one marked `(once)` or `(with payment)`, two when there is nothing
 to break. How many run at once is up to your `playwright.config`. Tests that share an account or a record have to run one by
 one, so the kit never raises that number itself. Where each test has its own data, as is often so in CI, add `--workers=4`. To
 divide the work over CI jobs, give each its own `--contract` or `--scenario`; `--shard` does not work here.
@@ -459,6 +460,9 @@ What it cannot show:
   the test goes red either way. It is accepted with a note to check the record as well.
 - **Pages the server writes.** They can be made to fail, not to show wrong contents. That also goes for a
   double save that the app refuses: it can only be shown twice in a list the page fetches.
+- **What no page shows.** `(with payment)` leaves the payment out of what the page fetches later, not out of your database. If the
+  app never sends it to a page, or only inside a page the server writes, the test comes out `unproven`. When payments have a
+  request of their own, such as `GET /api/payments`, name that one in a scenario instead.
 - **Tests that need another one to run first.** Only tests with something to break run in the second step, so such a test fails
   there with or without a broken app, and is rejected. In a serial group, breaking the first one skips the rest, which come out `unproven`.
 - **Which save it was, in an app that saves by itself.** When the number of saves differs per run, all of them are broken from
