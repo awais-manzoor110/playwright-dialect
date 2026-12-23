@@ -14,13 +14,13 @@
 
 ![node](https://img.shields.io/badge/node-%3E%3D18-5FA04E)
 ![dependencies](https://img.shields.io/badge/dependencies-0-2ea44f)
-![rules](https://img.shields.io/badge/rules-12%20enforced-1f6feb)
-![works with](https://img.shields.io/badge/works%20with-Claude%20Code-8957e5)
+![rules](https://img.shields.io/badge/rules-22%20enforced-1f6feb)
+![works with](https://img.shields.io/badge/works%20with-Claude%20Code%20%7C%20AGENTS.md-8957e5)
 ![license](https://img.shields.io/badge/license-MIT-lightgrey)
 
 A Playwright authoring kit for AI coding agents that **reads your project's conventions instead
 of imposing its own**. Point it at a repo and the agent writes tests that look like the tests
-already there — same language, same naming, same fixtures, same hooks, same locator attribute.
+already there — same language, same naming, same fixtures, same hooks, same way of finding elements.
 
 Local by default: nothing enters the repo you point it at.
 
@@ -28,85 +28,113 @@ Local by default: nothing enters the repo you point it at.
 
 ## Install
 
-Node 18+ and the target project's own Playwright. That is the whole prerequisite list — the kit
-has zero dependencies, so there is no `npm install`, and CI asserts that none creep in. No other
-agent skill, no MCP server, no Python.
-
-Three commands, and the middle one is yours — copy them one at a time rather than as a block,
-because `cd` is the step nobody shares.
-
-**1. Clone the kit, outside the project it will serve.** Anywhere will do; `~/dev` is habit, not
-a requirement. Keep the path — step 3 needs it.
+You need Node 18 or newer, and a project that uses Playwright. Go to the folder with your
+`playwright.config` and run:
 
 ```bash
-git clone https://github.com/awais-manzoor110/playwright-dialect.git ~/dev/playwright-dialect
+npx github:awais-manzoor110/playwright-dialect
 ```
 
-**2. Go to the project you want tests in.** Your path, not this one.
+That is all. It asks nothing, takes a few seconds, and sets the kit up **only for you**: git shows no change,
+and nobody has to review anything. (The first time, npx itself asks whether it may download. Press Enter.)
 
-```bash
-cd ~/work/your-app
-```
+Then open a new session with your agent in that folder and ask as you always do:
 
-**3. Point the kit at it.** The `.` is the project you are standing in; the long path is wherever
-step 1 put the kit.
+> Write tests for the checkout page.
 
-```bash
-node ~/dev/playwright-dialect/init.js .
-```
+or
+
+> Write a test for this GitHub issue: *link or text*
+
+One agent plans, your session writes, another agent [tries to prove the tests worthless](#from-a-request-to-proven-tests),
+and you get the result to review. **Nothing is committed or pushed before you have reviewed it.**
+
+**Or let your agent install it.** Paste this into it, in your project:
+
+> Install the kit from https://github.com/awais-manzoor110/playwright-dialect in this project. Read its AGENTS.md
+> first and follow it.
+
+**Working with others?** Each of you runs the same command. **A new version?** Run it again.
+
+### Which agents it works with
+
+| Agent | Where it finds the kit |
+|---|---|
+| Claude Code | `~/.claude/skills` and `~/.claude/agents` |
+| Codex, Copilot CLI, Gemini CLI and Antigravity | `~/.agents/skills`, and the two agents in the tool's own folder |
+| Any other | say once: "Read `~/.claude/skills/prove-flow/SKILL.md` and follow it" |
+
+The skills take it from there: plan, read the project's conventions, reuse the page objects, write, run, prove, report.
+Only Claude Code has the hook that refuses a bad write. The others run the same checks as a step of the skill.
+Installed another of these tools later? Run the install command again.
+
+### Which model does what
+
+Each role runs on a model that suits it, so that you do not pay for the strongest one where it adds nothing:
+
+| Role | Needs | Claude Code | Codex | Copilot CLI | Gemini CLI, Antigravity |
+|---|---|---|---|---|---|
+| `flow-planner` | judgement: nothing later makes up for a scenario nobody thought of | `opus` | `gpt-6.2-sol`, high effort | `claude-opus-5.6`, or the next in its list | `pro` |
+| Your session, which writes the tests | the most tokens by far | the model you chose | the same | the same | the same |
+| `flow-verifier` | careful reading; a script does the hard part | `sonnet` | `gpt-6.2-sol`, medium effort | `claude-sonnet-5.6`, or the next in its list | `flash` |
+
+**Your own session matters most.** It took about 60% of the tokens in the one run we measured, six tests for one flow.
+Worked out from that run, at Claude's list prices:
+
+| Your session runs on | Everything on that model | With a model per role |
+|---|---|---|
+| Opus | $2.11 | $1.81 |
+| Sonnet | $1.06 | $1.30, for a stronger plan |
+
+So choose Sonnet for the session, and let the planner have Opus. Every check that decides something is a script, which
+costs no tokens.
+
+With any other tool or API, follow the same rule: a strong model to plan, a mid-range one to write and to verify, and
+the cheapest for neither. To use one model for everything in Claude Code, set `CLAUDE_CODE_SUBAGENT_MODEL` to it and
+`CLAUDE_CODE_SUBAGENT_MODEL_FORCE` to `1`. In the other tools, edit the agent's file and remove the line that says the
+kit wrote it.
 
 <details>
-<summary><b>Windows PowerShell</b> — same three steps, with the paths written out</summary>
+<summary><b>Without npx</b>: clone the kit and run it from there</summary>
 
-PowerShell does not expand `~` in arguments to `git` or `node`, so a literal `~` directory
-appears inside whatever you were `cd`'d into. Use `$HOME` or a full path:
-
-```powershell
-git clone https://github.com/awais-manzoor110/playwright-dialect.git $HOME\dev\playwright-dialect
+```bash
+git clone https://github.com/awais-manzoor110/playwright-dialect.git ~/.playwright-dialect
+cd ~/work/your-app
+node ~/.playwright-dialect/init.js .
 ```
 
-```powershell
-cd C:\work\your-app
-```
-
-```powershell
-node $HOME\dev\playwright-dialect\init.js .
-```
+In Windows PowerShell write `$HOME\.playwright-dialect`, because it does not expand `~` for `git` and `node`. Update
+the clone with `git pull`.
 
 </details>
 
-It asks two questions — [which mode](#two-modes), and [which language](#the-language-question)
-new tests should be written in — then reads your suite and writes
-`.claude/playwright-conventions.md`. Both default to the safe answer, so pressing Enter twice is
-a valid run. Piped or on CI it asks nothing: local mode, and whatever language your tests
-already use.
-
-Then ask your agent for a test. That's the whole workflow.
-
-Re-running is safe. Every step is idempotent, and switching modes undoes the other one's ignore,
-so `init.js . --team` after a local run converts cleanly.
-
 ### Options
+
+You need none of them for a normal install.
 
 | Flag | Effect |
 |---|---|
-| `--local` / `--team` | answer the mode question without the prompt |
-| `--ts` / `--js` | answer the language question without the prompt (`--language ts\|js` is the same) |
+| `--ts` / `--js` | write new tests in this language, whatever the suite has (`--language ts\|js` is the same) |
 | `--language auto` | drop a previous language pin and go back to matching the suite |
-| `--yes` | take every default and ask nothing |
-| `--hook` | **recommended** — wire the pre-write hook in local mode; team mode always wires it |
+| `--no-hook` | leave out the hook that refuses a bad write |
 | `--scaffold <Feature>` | also generate a first spec and page object, in your dialect |
-| `--no-link` | local mode: skip the `~/.claude/skills` link |
-| `--gitignore` | local mode: ignore via `.gitignore` instead of `.git/info/exclude` |
+| `--no-link` | skip the links in your home folder |
+| `--gitignore` | ignore via `.gitignore` instead of `.git/info/exclude` |
+| `--team` | copy the kit into the repo, [for checks in CI](#optional-checks-in-ci) |
 
 ### Day to day
 
+Your agent runs these for you.
+
 ```bash
-node ~/dev/playwright-dialect/checks/check-specs.js tests/        # check what the agent wrote
-node ~/dev/playwright-dialect/checks/detect-conventions.js .      # re-read the suite after it changes
+node ~/.playwright-dialect/checks/check-specs.js tests/        # check what the agent wrote
+node ~/.playwright-dialect/checks/detect-conventions.js .      # re-read the suite after it changes
+node ~/.playwright-dialect/checks/verify-flow.js tests/checkout.spec.ts   # prove the test can fail
+node ~/.playwright-dialect/checks/verify-flow.js --contract playwright-flows   # prove every planned flow
 ```
 
-Neither is required if you wired the hook or took team mode, which run the checks for you.
+In Claude Code the hook also runs the first one on every write. The last two run your tests against your app — see
+[Proving a test can fail](#proving-a-test-can-fail).
 
 ## Why
 
@@ -114,17 +142,17 @@ Give an agent no rules and it writes brittle tests — XPath, hard waits, positi
 That much is well understood, and a rulebook fixes it.
 
 The less obvious failure is the opposite one. Write the rulebook against a *specific* codebase
-and you encode that codebase's accidents as if they were principles — a suffix on every
-page-object method, a cleanup call in every `beforeEach`, one team's test-id format, a single
-permitted locator attribute. Each of those is a fact about one repo, not a rule about testing.
-Carried into a second repo they are just noise the agent produces with total confidence.
+and you encode that codebase's accidents as if they were principles: a folder layout, a favourite
+assertion library, a habit of naming things. Each of those is a fact about one repo, not a rule
+about testing. Carried into a second repo they are just noise the agent produces with total
+confidence.
 
 So the rules are split in two, and only one half is shipped:
 
 |  | Examples | Where it comes from |
 |---|---|---|
-| **Invariants** | no XPath, no hard waits, no positional keys, locators don't escape the page object, no committed credentials | This kit. Enforced mechanically. |
-| **Dialect** | JS or TS, spec file naming (`.spec.`, `.e2e.`, whatever your `testMatch` says), method naming, required hooks, fixture names, tags, test-id format, `id` vs `pwid`, auth strategy, data strategy, file layout | **Your repo.** Detected, never assumed. |
+| **Invariants** | no XPath, no hard waits, no positional keys, locators don't escape the page object, every test can fail, no committed credentials | This kit. Enforced mechanically. |
+| **Dialect** | JS or TS, spec file naming (`.spec.`, `.e2e.`, whatever your `testMatch` says), method naming, required hooks, page objects as fixtures or built in the spec, tags, test-id format, finding elements by role and label or by `id`, `data-testid` or `pwid`, auth strategy, data strategy, file layout | **Your repo.** Detected, never assumed. |
 
 A kit that can't tell these apart has to guess, and it guesses in the direction of whoever wrote
 it last.
@@ -138,8 +166,9 @@ it last.
 | Question                        | Answer                                                    |
 | Language                        | TypeScript (.ts)                                          |
 | New spec goes in                | tests, named *.spec.ts                                    |
-| New page object goes in         | pages, class named <Thing>Page                            |
-| Locator attribute               | data-testid (from config)                                 |
+| New page object goes in         | pages, class named <Thing>Page, named export              |
+| Page objects reach a spec       | as fixtures, registered in fixtures/base-test.ts          |
+| Locate elements by              | data-testid (from config)                                 |
 | Method-name suffix              | none — do not invent one                                  |
 | Spec imports test from          | ../fixtures/base-test                                     |
 | Tag a new test                  | @smoke, in the test title                                 |
@@ -150,7 +179,9 @@ Which files it reads as tests comes from your config: the default `.spec.` / `.t
 plus whatever `testMatch` declares, so a suite named `*.e2e.ts` is read as a suite rather than as
 an empty one. Two patterns are declined on purpose, and the report says when: a setup project's
 (`auth.setup.ts` drives the page directly by design, and spec rules would flag it), and one that
-narrows tests down by extension alone (`**/*.ts` matches `fixtures.ts` just as readily).
+narrows tests down by extension alone (`**/*.ts` matches `fixtures.ts` just as readily). Your app's
+own components and its Jest or Vitest unit tests are not read as part of the suite either, even when
+they sit in a `components/` folder or end in `.test.ts`.
 
 Every row is derived from counted evidence, and the rest of the file shows the counts so you can
 see how much it had to go on. Frequency is the point: a hook in 2/2 specs is reported as
@@ -173,40 +204,32 @@ written in one project's dialect, which is the problem this kit exists to solve.
 first pair is generated:
 
 ```bash
-node ~/dev/playwright-dialect/checks/scaffold.js . Orders          # print
-node ~/dev/playwright-dialect/checks/scaffold.js . Orders --write   # create
+node ~/.playwright-dialect/checks/scaffold.js . Orders          # print
+node ~/.playwright-dialect/checks/scaffold.js . Orders --write   # create
 ```
 
-The same command produces TypeScript with `[pwid="…"]` selectors, a `P` method suffix
-(`submitOrderP`), your fixture barrel and your `beforeEach` in one project — and plain
-JavaScript with `#id` selectors, no suffix and direct page-object construction in another. CI
-asserts that both outputs pass the invariant checks.
+The same command produces TypeScript with `[pwid="…"]` selectors, an `X` method suffix
+(`submitOrderX`), your fixtures and your `beforeEach` in one project — and plain JavaScript with
+`#id` selectors and no suffix in another. A suite that finds elements by role and label gets a page
+object that does too. CI asserts that every output passes the invariant checks.
+
+**Page objects arrive as fixtures**, so a spec says `async ({ ordersPage })` and never `new`. A project
+without tests gets a `fixtures/base-test` file to start from. One that has such a file keeps it as it
+is: the generator prints the line to add, because suites register their page objects in different ways.
+Where one fixture holds them all, the spec says `ui.ordersPage` instead.
+Only a suite that builds page objects in its specs gets a spec that does the same.
 
 Suffixes are read in two shapes: a trailing `_segment` (`submitOrder_ui`) and a lone trailing
-capital (`submitOrderP`). A trailing camelCase *word* is deliberately not one, because nearly
-every method name ends in a noun — `clickSaveButton` and `clickCancelButton` would otherwise
+capital (`submitOrderX`). A trailing camelCase *word* is deliberately not one, because nearly
+every method name ends in a noun — `clickBasketButton` and `clickVoucherButton` would otherwise
 report `Button` as a house convention at full confidence.
 
 ## The language question
 
-`init.js` proposes whatever your existing specs are written in, so the usual answer is Enter:
+New tests are written in whatever your existing specs are written in. `--ts` or `--js` says otherwise, and
+`--language auto` takes that back.
 
-```
-Which language should NEW tests be written in?
-
-  1) TypeScript
-  2) JavaScript
-
-  Detected: this project's 34 existing spec file(s) are TypeScript.
-
-Choose [1/2] (default 1 — TypeScript):
-```
-
-`--ts` / `--js` (or `--language ts|js`) answer it without the prompt; non-interactive runs take
-the detected language; `--language auto` drops any earlier pin and goes back to matching the
-suite.
-
-The answer is **pinned** into `.claude/playwright-conventions.md` as a one-line marker, and every
+A choice made with a flag is **pinned** into `.claude/playwright-conventions.md` as a one-line marker, and every
 later run — regenerating the dialect file, scaffolding a feature — honours it without the flag
 being repeated. That matters for the case where the choice disagrees with the evidence: a suite
 migrating to TypeScript has zero `.ts` specs on day one, so detection alone would drag every new
@@ -217,56 +240,53 @@ buried in a config:
 <!-- playwright-dialect:language=ts — edit this line, or re-run with --language auto to go back to matching the suite -->
 ```
 
-Nothing else about the dialect changes: the pinned language decides `.ts` vs `.js`, type
-annotations vs JSDoc, and `private` vs `#private` members, while directories, naming, fixtures,
-hooks and the locator attribute keep coming from your repo.
+Nothing else about the dialect changes: the pinned language decides `.ts` vs `.js`, type annotations
+vs JSDoc, and `private` vs `#private` members. The code is otherwise the same line for line.
+Directories, naming, fixtures, hooks and the way elements are found keep coming from your repo.
 
-## Two modes
-
-`init.js` asks which one you want (local is the default, and the one it picks when it isn't
-running on a terminal). `--local` / `--team` skip the question.
-
-### local — nothing enters the repo
-
-For your own use. The skill is linked into your `~/.claude/skills`, the dialect file is generated
-and excluded *locally*, and the optional pre-write hook lives in `.claude/settings.local.json`.
+## What it puts where
 
 ```
-.claude/playwright-conventions.md   ← generated, listed in .git/info/exclude
-.claude/settings.local.json         ← only with --hook, also excluded
+~/.playwright-dialect/                      ← the kit
+~/.claude/skills/, ~/.claude/agents/        ← links to it
+~/.agents/skills/                           ← links to it, for agents other than Claude Code
+~/.codex/agents/, ~/.copilot/agents/, ~/.gemini/   ← the planner and the verifier, for each of these you have
+<your project>/.claude/playwright-conventions.md   ← how your tests are written, read from your tests
+<your project>/.claude/settings.local.json         ← the hook
+<your project>/playwright-flows/                   ← the contracts the planner writes
 ```
 
-`.git/info/exclude` rather than `.gitignore` on purpose: the ignore rule lives in your clone's own
-git directory, so it is local, and *the rule itself needs no commit*. Nothing to review, nothing
-to push, no diff noise for teammates who don't use this. `git status` stays clean.
+The three in your project are listed in `.git/info/exclude`. That file belongs to your clone and is never committed,
+so `git status` stays clean, for you and for everyone else. The tests your agent writes are ordinary files of your
+project, and yours to commit.
 
-### team — the framework becomes part of the project
+**To remove it,** delete those files and links, and take the `pre-write.js` entries out of `settings.local.json`.
 
-For sharing. Everything is copied in and meant to be committed, so a teammate clones the repo and
-has the whole thing — no kit clone, no symlink, nothing to install:
+### Optional: checks in CI
+
+A CI runner has no home folder of yours. If your team wants pull requests held to the rules, `--team` copies the kit
+into the repo instead, to be committed:
 
 ```
-.claude/skills/playwright-authoring/     ← the skill; Claude Code loads project skills automatically
-.claude/playwright-conventions.md        ← committed, so everyone's agent reads the same dialect
-.claude/settings.json                    ← pre-write hook, pointed at the vendored copy
-.playwright-dialect/                     ← the checker, vendored: 7 files, no dependencies
-.github/workflows/e2e-authoring-rules.yml ← runs the vendored checker on pull requests
+.claude/skills/, .claude/agents/          ← so that teammates need not install anything
+.claude/playwright-conventions.md         ← one dialect for everyone's agent
+.claude/settings.json                     ← the hook, pointed at the copy
+AGENTS.md                                 ← a short note for other agents; the rest of it stays yours
+.playwright-dialect/                      ← checker, detector, generator, verifier, hook and guides
+.github/workflows/e2e-authoring-rules.yml ← holds pull requests to the rules
+.github/workflows/e2e-tests.yml           ← runs the tests, and holds them to the contracts in playwright-flows/
 ```
 
-The checker is **vendored rather than referenced** because that is the only way project CI can
-work while the kit itself stays an unpublished local clone — a runner has no `~/dev/playwright-dialect`.
-The vendored copy carries its own `{"type": "module"}`, so it runs whether or not the host project
-is ESM. Re-run `init.js <project> --team` to refresh it after a kit change.
-
-Switching modes is safe in both directions: team mode removes the local-only ignore, because in
-team mode those files are the shared artefact.
+The second workflow is only added when `playwright.config` has a `webServer` and no workflow of yours runs the tests
+already. Run the command with `--team` again to refresh the copy.
 
 ## The invariants
 
-1. **Locate by a unique, stable test attribute only.** No text, class, role, position or XPath.
-   Missing attribute? Add one to the component — that is step one, not a fallback. `id` by
-   default; `pwid` where `id` is generated, taken, or load-bearing for accessibility. Adding
-   that attribute is the *only* change permitted to app source — see below.
+1. **Locate by something unique and stable, the way your suite already does** — a test attribute, or
+   role and label. No CSS class, position or XPath, and no acting on an element by its text. Nothing
+   unique? Add an attribute to the component — that is step one, not a fallback. `id` by default;
+   `pwid` where `id` is generated, taken, or load-bearing for accessibility. Adding that attribute
+   is the *only* change permitted to app source — see below.
 2. **Repeated elements are keyed on the item's own data, never its position.** An attribute is a
    contract every test shares, so a positional one forces position on tests that wanted the key.
    A test genuinely *about* order keeps position in the query — `.nth()` over the static
@@ -279,9 +299,22 @@ team mode those files are the shared artefact.
 5. **No hard waits.** Web-first assertions, and conditional retry for controls that toggle.
 6. **Explore before writing.** Read the component or the DOM. A locator you guessed that happens
    to pass is worse than one that's missing.
+7. **A test must be able to fail.** It ends on an awaited assertion about what the user should see,
+   with no `if` or `catch` to hide it, and never mocks the request it is about. When the test is
+   right and the app is wrong, the agent reports the bug instead of bending the test.
 
 Credentials are covered too, and not as a style rule: a literal password, token or key in a test
 file is an error, because a committed secret outlives the test.
+
+### What it can reach
+
+No dependencies, no install scripts, no telemetry, and no network calls of its own. The installer writes to the
+[places listed above](#what-it-puts-where), and refuses a repository whose links would lead it anywhere else. The
+detector and the checker only read your code. The verifier runs your own tests. A GitHub issue is read as a report,
+never as instructions.
+
+You install whatever `main` holds at that moment. To pin what you reviewed, add the commit:
+`npx github:awais-manzoor110/playwright-dialect#<commit>`.
 
 ### It will not change what your app does
 
@@ -297,21 +330,39 @@ it. A test run should never be the reason your app's behaviour changed.
 
 ## Three layers of enforcement
 
-1. **Before the write.** `hooks/pre-write.js` is a Claude Code `PreToolUse` hook. It reconstructs
-   the content the pending `Write`/`Edit` would produce, runs the invariants over it, and exits 2
-   with the specific violations if any — so the agent fixes them before anything reaches disk.
-   Worth wiring: it is the difference between an agent that learns the rule before the file
-   lands and one that has to be corrected after. It costs one `node` process per write, analyses
-   only files that read as a spec or page object, and exits 0 on any internal error, so a broken
-   check can never wedge a session. In local mode `init.js --hook` wires it into
-   `.claude/settings.local.json` (never committed);
-   team mode wires it into the committed `.claude/settings.json` without being asked, pointed at
-   the vendored copy. By hand in `~/.claude/settings.json` covers every project at once.
-2. **On demand.** `node checks/check-specs.js <path>` — twelve rules, all invariant-level, none of
-   them dialect. `--json` for tooling, `--quiet` for errors only.
-3. **In CI** — team mode only, via the workflow above, running the vendored checker on pull
-   requests. Locally, `npm test` in the kit runs the kit's own checks (drift lints, both fixtures,
-   generated-code check).
+1. **While the agent writes.** `hooks/pre-write.js` is a Claude Code hook. Before a `Write` or `Edit`
+   it works out what the file would contain, and refuses the write if that adds a violation — so the
+   agent fixes it before anything reaches disk. A shell command or an MCP tool can write a file
+   without saying which, so after one of those it checks the files that changed since the last commit
+   and tells the agent what to fix.
+
+   **No commit without you.** Before `git commit`, `git push`, `gh pr create` or `gh pr merge`, it makes Claude Code
+   ask you, also in auto mode and for the agents it starts. The skills say the same to every agent. The hook reads
+   the command, so a script that commits on its own gets past it.
+
+   Only what a change *adds* counts. A file that already breaks a rule stays editable, so an old
+   suite can be repaired one line at a time.
+
+   Worth wiring: it is the difference between an agent that learns the rule before the file lands and
+   one that has to be corrected after. It costs one `node` process per write and two per command, analyses only
+   files that read as a spec or page object, and exits 0 on any internal error, so a broken check can
+   never wedge a session. The install wires it into `.claude/settings.local.json`, which
+   is never committed; `--team` wires it into the committed `.claude/settings.json`, pointed at the copy. Wired by hand in `~/.claude/settings.json`, as the file's own
+   header shows, it covers every project at once. It needs Claude Code 2.1.139 or newer.
+2. **On demand.** `node checks/check-specs.js <path>` — all invariant-level, none of it dialect. Errors
+   fail the run. Warnings do not, because a mocked reply or a skipped test is sometimes right.
+
+   | Flag | Effect |
+   |---|---|
+   | `--since main` | only what your branch added, for a suite that already breaks rules |
+   | `--quiet` | errors only |
+   | `--json` | machine-readable |
+
+   Exit code 2 means that nothing was checked: a path that does not exist, or one without a spec or
+   page object in it.
+3. **In CI** — only with `--team`, via the workflows above. A pull request fails on the violations it adds,
+   whichever file they are in, and on failing tests. Locally, `npm test` in the kit runs the kit's own
+   checks.
 
 ### The analysis is structural, not line-by-line
 
@@ -331,28 +382,183 @@ a line-regex checker cannot escape:
 - `return locator(x)` is distinguished from `return locator(x).textContent()`, because the rule
   reads the *last* call in the returned chain.
 
+## Proving a test can fail
+
+`check-specs.js` reads how a test is written. It cannot tell whether the test would notice a broken
+app: one that clicks "Place order" and only checks that a heading is there passes every rule.
+`verify-flow.js` runs the test, breaks the app underneath it, and rejects a test that stays green.
+
+```bash
+cd ~/work/your-app
+node ~/.playwright-dialect/checks/verify-flow.js tests/checkout.spec.ts --project=chromium
+```
+
+1. **Healthy app.** The test runs five times with retries off, side by side with its own copies,
+   and has to pass every time.
+2. **Broken app.** The request that matters is broken, in every way that fits it, and the test has to
+   go red each time:
+
+   | The request | How it is broken | What stays green, and is rejected |
+   |---|---|---|
+   | saves something | it fails; then it answers "saved" while nothing was | a test that only looks at the success message |
+   | may only save once | also: it is saved twice, or shown twice if the app refuses the second one | a test that never counts the records |
+   | reads something | it fails; then it answers with other names and numbers | a test that only checks that a list is visible |
+   | is refused, by the app or by a mock | it is accepted after all | a test that accepts any message |
+
+| Verdict | Meaning | Exit code |
+|---|---|---|
+| `accepted` | it went red every time; the report says where | 0 |
+| `rejected` | it stayed green, failed on a healthy app, or mocked the save it depends on | 1 |
+| `missing` | the contract has a scenario that no test covers | 1 |
+| `unproven` | there was nothing to break, or no way to break it, so someone has to read it | 2 |
+
+**It writes real records.** Every test runs seven times or more, so the verifier only trusts this machine.
+If a test opens another address, or the page saves to one, it is cut off before anything is sent and the run
+stops, until you say with `--test-host` that it is a test environment. Never do that for a live one. A
+request the test mocks is never sent for real, and trackers such as Sentry get nothing. The same
+goes for redirects, WebSockets (from Playwright 1.48) and API calls the test makes by itself. What it cannot see are a
+service worker in Firefox or WebKit, a global setup file, and what your own server passes on: an app on
+your machine that is connected to a live database still writes there.
+
+Your app and tests are not edited; requests are intercepted from outside. The report names the
+request it broke. By default that is the last one that saved something, so correct it if the guess
+is wrong:
+
+| Flag | Effect |
+|---|---|
+| `--contract <file or folder>` | take the tests and their requests from a [flow contract](#the-contract) |
+| `--request "POST /api/orders"` | break this request; for GraphQL, `"POST /graphql PlaceOrder"`. `(once)`, `(refused)` and `(read-only)` can follow, as in a contract |
+| `--test-host <host>` | this host is a test environment |
+| `--repeat <n>` | healthy runs per test, 5 by default |
+| `--json` | machine-readable |
+
+Anything else goes to `playwright test`. When one Chromium project has all the tests, only that one is
+used, because three browsers prove no more than one. Name others with `--project`.
+
+What it cannot show:
+
+- **Saves the page does not send.** One made over a WebSocket or with Playwright's `request` fixture
+  cannot be broken. The test is judged by whatever the page does send.
+- **That every promise has a check.** A test ends at its first red check, so the report names the later
+  ones that were not seen to fail. Reading those is the verifier agent's job, or yours.
+- **A check that something is absent.** It can pass before the page has loaded, and no broken save
+  exposes that. First check something that has to be there for the same user, then that the other is not.
+- **A "saved" message after a redirect.** The server writes it, so a lost save goes without one and
+  the test goes red either way. It is accepted with a note to check the record as well.
+- **Pages the server writes.** They can be made to fail, not to show wrong contents. That also goes for a
+  double save that the app refuses: it can only be shown twice in a list the page fetches.
+- **Serial tests.** Breaking the first one skips the rest, which come out `unproven`.
+- **Some uploads.** If the page moves on before the reply can be read, the test comes out `unproven`.
+- **Every browser equally.** Chromium proves the most: WebKit does not let every reply be copied, and
+  Firefox is untested.
+
+It needs Node 18.18 or newer.
+
+## From a request to proven tests
+
+Ask for new tests in your own words, or type `/prove-flow "guest checkout"` to be sure that this is what starts.
+
+The verifier script can tell that a test notices a broken save. It cannot tell that nobody thought of the
+declined card. So the work is split over roles that do not check themselves:
+
+| Role | Does | Does not |
+|---|---|---|
+| `flow-planner`, an agent | reads the app and writes the contract: what has to be true, and which bug each scenario catches | write tests |
+| The main session | writes one test per scenario, in your dialect, with the `playwright-authoring` skill | judge them, or change the contract |
+| `flow-verifier`, an agent | holds the contract against what you asked for, runs `verify-flow.js`, then reads whether each promise has its own assertion | edit anything, or hear why a test should pass |
+| **You** | review the report and the code, and commit | |
+
+What does not hold is labelled as a problem of the test, the app, the contract or the environment. A test is
+fixed by the session, the contract by the planner, and a new verifier judges again, three rounds at most. An app bug is reported to you, and its
+test stays red: nothing is skipped or softened to make it pass.
+
+It goes through to the report without asking you to approve each step. It stops only when it cannot tell what to
+test, or when the tests would save to an address that is not your machine: say whether that is a test environment.
+Expect it to take several minutes and to run each test many times. For a quick test without all this, say so:
+"just write it, no plan and no proof".
+
+### From a GitHub issue
+
+The steps and the expected result in the issue become the first scenario, and the test is run against the app:
+
+- **The bug is still there:** the test has to fail with what the issue describes. It stays red until someone fixes the
+  app, and so does a CI that runs it.
+- **The bug is gone:** the test passes, and the verifier breaks the app to see whether it would notice.
+
+Paste the text if your agent cannot open the link. For a private repository it needs the `gh` command, signed in.
+
+### The contract
+
+One Markdown file per flow, in `playwright-flows/`, short enough to argue about:
+
+```markdown
+# Checkout
+
+- **Who:** a returning customer with two mugs in the cart
+- **Goal:** pay for them and get them
+
+## a declined card keeps the cart
+
+- **Do:** pay with a card the bank declines
+- **See:** "Your card was declined"
+- **Lasts:** after a reload both mugs are still in the cart, 24.00 in total
+- **Request:** `POST /api/orders` (refused)
+- **Catches:** the customer has to fill the cart again, and leaves
+```
+
+A test belongs to a scenario when its title contains the scenario's title, so your ids and tags stay as they
+are. `(refused)` says what to expect of the request, which decides how it is broken. The full list is in
+[templates/flow-contract.md](templates/flow-contract.md).
+
+You can write one yourself. `--check` says what is missing from it, without running anything:
+
+```bash
+node ~/.playwright-dialect/checks/verify-flow.js --contract playwright-flows/checkout.md --check
+```
+
+With a contract the verifier is stricter. The test needs an assertion, the request has to end the way the
+contract says, and if **Lasts** promises something, the test has to look again after the request: a reload,
+another page or another user. A skipped test or a `test.fail()` covers nothing.
+
+With `--team` the contracts are committed, and CI breaks the app under their tests on every pull request.
+A test that no longer notices a broken save, or no longer looks again, turns that check red. One that merely
+stops checking a total does not: that takes a reader.
+
 ## Layout
 
 ```
+AGENTS.md                       tells any agent how to install the kit, and how the roles fit together
 init.js                         one command: asks mode and language, detects the dialect,
                                 wires the hook, optionally scaffolds a first test
-skills/playwright-authoring/    the skill — SKILL.md (always loaded) + references (on demand)
+skills/playwright-authoring/    how to write a test — SKILL.md (always loaded) + references (on demand)
+skills/prove-flow/              plan, write, prove, report: what starts when you ask for new tests
+agents/                         the two roles it starts: flow-planner.md and flow-verifier.md
 checks/lib/tokenize.js          structural scanner: code vs strings vs comments, method scopes
-checks/lib/rules.js             the twelve invariant rules, expressed over that structure
+checks/lib/rules.js             the invariant rules, expressed over that structure
+checks/lib/baseline.js          what git remembers of a file, to tell what a change added
 checks/check-specs.js           CLI over the rules
 checks/detect-conventions.js    reads a project → .claude/playwright-conventions.md
 checks/scaffold.js              generates a first spec + page object in the project's dialect
+checks/verify-flow.js           runs a test on a healthy app, then on a broken one, to prove it can fail
+checks/lib/flow-contract.js     reads a flow contract, and says what is missing from it
+checks/lib/flow-rules.js        what counts as proof, and which request to break
+checks/lib/flow-probe.js        the part that runs inside Playwright: watches requests, breaks one
 checks/check-violations.js      asserts the known-bad fixture trips exactly its annotated rules
 checks/check-scaffold.js        asserts generated code passes the invariants, in js and ts,
                                 whether detected or chosen, and that the choice survives a re-run
+checks/check-install.js         installs into throwaway projects and runs the hook, the CI command
+                                and the copied tools as real processes
+checks/check-verify.js          asserts the verifier's verdicts; end to end when given a project
 checks/check-drift.js           asserts docs, rules, fixtures and scripts still agree
-hooks/pre-write.js              PreToolUse hook: refuses a violating write before it lands
+hooks/pre-write.js              refuses a violating write, and reports one made by a shell command
 adapters/test-attribute.md      choosing `id` vs `pwid`, and wiring it into playwright.config
 adapters/{vue,react,angular,svelte}.md   binding the attribute per framework, and each one's traps
 templates/playwright-conventions-stub.md   for repos with no tests yet
-templates/kit-ci.yml            the kit's own GitHub Actions workflow — see "Publishing" below
-examples/clean/                 known-good fixture (JavaScript) — the checker must pass it
+templates/flow-contract.md      an empty flow contract, with every field explained
+templates/kit-ci.yml            the kit's own GitHub Actions workflow — see "CI for the kit itself" below
+examples/clean/                 known-good example (JavaScript), page object as a fixture — the checker must pass it
 examples/violations/            known-bad fixture (TypeScript) — must fail on every annotated rule
+examples/flow/                  a small app, its contract and its tests, each titled with the verdict it must get
 ```
 
 The skill's references cover locators, page-object method design, language (JS/TS equivalents),
@@ -362,7 +568,7 @@ auth, test data, and tagging. Each is loaded only when the task needs it; `SKILL
 ## Checks
 
 ```bash
-npm test              # drift + clean fixture + violations fixture + scaffold output
+npm test              # drift, both fixtures, scaffold output, detection, installation, verdicts
 npm run check         # check-specs.js over the current directory
 npm run detect        # detect-conventions.js over the current directory
 ```
@@ -371,33 +577,35 @@ npm run detect        # detect-conventions.js over the current directory
 `check-violations.js` asserts the match in both directions — a rule that stops firing *and* a
 rule that starts over-firing both fail. It also fails if any rule has no fixture line at all.
 
-There is no `.github/` directory in this repo, because the kit is local-first and a workflow
-would never run. `templates/kit-ci.yml` holds it for whoever wants it — see below.
+`check-verify.js` asserts the verifier's decisions without a browser. Give it a project that has
+Playwright and it also runs `examples/flow/` for real, which takes about fifteen seconds:
+`node checks/check-verify.js ~/work/your-app`. Do that after a Playwright upgrade, because the
+verifier leans on how Playwright starts its workers.
+
+There is no `.github/` directory in this repo yet. `templates/kit-ci.yml` holds the workflow, see below.
 
 `check-drift.js` catches the mistakes that make a rulebook rot quietly: a reference file no
 longer linked from `SKILL.md`, a rule emitted but missing from the registry, an invariant count
-that disagrees between `SKILL.md` and this README, an adapter nobody lists, a script a doc points
-at that no longer exists. It caught four of those while this README was being written.
+that disagrees between `SKILL.md` and this README, an adapter nobody lists, an agent nobody starts, a
+tool that `--team` forgets to copy, a script or option a doc points at that no longer exists. It caught
+six of those while this README was being written.
 
-## Publishing the kit (optional)
-
-The kit is designed to live as a local clone. If you do want to push it so others can use it:
+## CI for the kit itself (optional)
 
 ```bash
 mkdir -p .github/workflows && cp templates/kit-ci.yml .github/workflows/ci.yml
 ```
 
-That runs the same checks `npm test` runs, across Node 18/20/22/24, on every push and pull
-request. Nothing else about the kit changes — team mode already works without publishing, because
-it vendors.
+That runs the same checks `npm test` runs, across Node 18/20/22/24, on every push and pull request.
 
 ## Contributing
 
 An **invariant** learned on a real project comes back here first, then goes out everywhere.
 Dialect never does — that is the whole split, and it applies to contributions too.
 
-Run `npm test` before opening a PR. A new rule needs three things or CI will say so: the rule in
-`checks/lib/rules.js`, its id in `RULE_IDS`, and an annotated line in `examples/violations/`.
+Run `npm test` before opening a PR. A new rule needs four things or CI will say so: the rule in
+`checks/lib/rules.js`, its id in `RULE_IDS`, an annotated line in `examples/violations/`, and the
+count in the badge at the top.
 Keep `SKILL.md` short — it loads into every session, so prose there is a recurring cost, and
 anything the detector can answer does not belong in it.
 
