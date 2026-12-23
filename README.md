@@ -408,7 +408,7 @@ node ~/.playwright-dialect/checks/verify-flow.js tests/checkout.spec.ts --projec
    |---|---|---|
    | saves something | it fails; then it answers "saved" while nothing was | a test that only looks at the success message |
    | may only save once | also: it is saved twice, or shown twice if the app refuses the second one | a test that never counts the records |
-   | saves two things at once, such as an order and its payment | also: the record comes back later without the second one, although the reply to the save said all went well | a test that never checks the second one |
+   | saves two things at once, such as an order and its payment | also: the record comes back later without the second one, and then with a wrong amount in it, although the reply to the save said all went well | a test that never checks the second one, or only that it is there |
    | reads something | it fails; then it answers with other names and numbers | a test that only checks that a list is visible |
    | is refused, by the app or by a mock | it is accepted after all | a test that accepts any message |
 
@@ -443,7 +443,7 @@ is wrong:
 Anything else goes to `playwright test`. When one Chromium project has all the tests, only that one is
 used, because three browsers prove no more than one. Name others with `--project`.
 
-**How long it takes** is the number of runs times the length of your test: five for a save, six for one marked `(once)` or `(with payment)`, two when there is nothing
+**How long it takes** is the number of runs times the length of your test: five for a save, six for one marked `(once)`, seven for `(with payment)`, two when there is nothing
 to break. How many run at once is up to your `playwright.config`. Tests that share an account or a record have to run one by
 one, so the kit never raises that number itself. Where each test has its own data, as is often so in CI, add `--workers=4`. To
 divide the work over CI jobs, give each its own `--contract` or `--scenario`; `--shard` does not work here.
@@ -463,6 +463,10 @@ What it cannot show:
 - **What no page shows.** `(with payment)` leaves the payment out of what the page fetches later, not out of your database. If the
   app never sends it to a page, or only inside a page the server writes, the test comes out `unproven`. When payments have a
   request of their own, such as `GET /api/payments`, name that one in a scenario instead.
+- **A wrong amount that no page shows.** A test is only rejected for missing one when the page showed it at the end of the test. Otherwise
+  it is accepted with a note. Every figure in the payment goes wrong at once, so to pin down the amount, name it: `(with amount)`.
+  Ids are left alone, and so is a whole amount that differs per run, because it looks like one. A note says so when that leaves
+  nothing to get wrong: give the test a fixed price and quantity.
 - **Tests that need another one to run first.** Only tests with something to break run in the second step, so such a test fails
   there with or without a broken app, and is rejected. In a serial group, breaking the first one skips the rest, which come out `unproven`.
 - **Which save it was, in an app that saves by itself.** When the number of saves differs per run, all of them are broken from

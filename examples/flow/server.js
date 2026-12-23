@@ -25,7 +25,7 @@ const PAGE = `<!doctype html>
     say(reply.status === 402 ? (await reply.json()).error : "Something went wrong");
   };
   fetch("/api/orders").then((reply) => reply.json()).then((orders) => {
-    for (const { name, payment } of orders) byId("order-list").append(Object.assign(document.createElement("li"), { id: name, textContent: name + (payment ? " paid" : " not paid") }));
+    for (const { name, payment } of orders) byId("order-list").append(Object.assign(document.createElement("li"), { id: name, textContent: name + (payment ? " paid $" + payment.amount.toFixed(2) : " not paid") }));
   });
 </script>`;
 
@@ -39,6 +39,6 @@ createServer(async (request, response) => {
   for await (const chunk of request) body += chunk;
   const { name } = JSON.parse(body);
   if (name.startsWith("unpaid-")) return send(402, "application/json", '{"error":"Card declined"}');
-  orders.push({ id: 1_000 + orders.length, name, payment: { method: "card" } });
+  orders.push({ id: 1_000 + orders.length, name, payment: { method: "card", amount: 42 } });
   return send(201, "application/json", JSON.stringify(orders.at(-1)));
 }).listen(process.env.PORT, "localhost");
