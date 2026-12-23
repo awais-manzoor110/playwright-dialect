@@ -12,7 +12,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { relative } from "node:path";
-import { doubledReply, isNamed, isRedirect, isTestHost, marksOf, nameRequest, sentBy, TELEMETRY, unsavedReply, wrongReply } from "./flow-rules.js";
+import { doubledReply, isNamed, isRedirect, isTestHost, marksOf, nameRequest, sentBy, TELEMETRY, unsavedReply, withoutPart, wrongReply } from "./flow-rules.js";
 
 const NOTE = "verify-flow";
 const settings = JSON.parse(process.env.VERIFY_FLOW ?? "null");
@@ -86,7 +86,7 @@ function watchBrowsers({ test, chromium, firefox, webkit, request: api }) {
   function noteFor(info) {
     const key = `${info.testId}/${info.retry}`;
     if (!notes.has(key)) {
-      const note = { requests: [], entries: new WeakMap(), moves: [], marks: [], broke: false, turnedAway: false, doubt: "", blocked: "" };
+      const note = { requests: [], entries: new WeakMap(), moves: [], marks: [], part: "", broke: false, turnedAway: false, doubt: "", blocked: "" };
       info.annotations.push({
         type: NOTE,
         // Playwright reads this once, when the test is over.
@@ -193,6 +193,14 @@ function watchBrowsers({ test, chromium, firefox, webkit, request: api }) {
         if (same) note.doubt = `The app gave the same answer to both copies of ${entry.key}, so it may have recognised the second one.`;
         return passOn(route, entry, second);
       }
+      case "partial": {
+        // Really saved, and the page is told so. What is missing only shows where the record is fetched later.
+        const response = await resend(route, entry);
+        if (!response) return void (note.blocked = entry.refused);
+        note.marks.push(...marksOf(fault.runs, await response.text(), sentBy(note.requests, entry)));
+        note.part = fault.part;
+        return passOn(route, entry, response);
+      }
       case "wrong":
         return rewrite(route, note, wrongReply);
     }
@@ -242,8 +250,9 @@ function watchBrowsers({ test, chromium, firefox, webkit, request: api }) {
     if (tracked === null) return route.fallback();
     const { entry } = tracked;
     entry.handledBy = "app";
-    if (tracked.note.marks.length > 0 && entry.save === false && !entry.page) {
-      return rewrite(route, tracked.note, (reply) => doubledReply(reply, tracked.note.marks));
+    const { marks, part } = tracked.note;
+    if ((marks.length > 0 || part) && entry.save === false && !entry.page) {
+      return rewrite(route, tracked.note, (reply) => (part ? withoutPart(reply, part, marks) : doubledReply(reply, marks)));
     }
 
     if (plan || entry.save === false) return route.fallback();

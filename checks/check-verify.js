@@ -22,7 +22,7 @@ import { isDeepStrictEqual } from "node:util";
 import { parseContract, parseRequest, scenarioOf } from "./lib/flow-contract.js";
 import {
   absenceNote, chooseRequest, doubledReply, faultsFor, isNamed, isRedirect, isTestHost, judgeBroken, judgeHealthy, marksOf, nameRequest, normalise, sentBy,
-  TELEMETRY, unsavedReply, wrongReply,
+  TELEMETRY, unsavedReply, withoutPart, wrongReply,
 } from "./lib/flow-rules.js";
 
 const KIT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -56,10 +56,10 @@ same("trackers are cut off quietly", ["https://o1.ingest.sentry.io/api/1/envelop
 
 // ---- reading a contract ----------------------------------------------------
 const asked = (text) => Object.values(parseRequest(text) ?? {}).join(" | ");
-same("a request, however it is dressed", ["`POST /api/orders`", "`PUT /api/orders/{id}` (once)", "GET https://shop.test/api/orders/7?open=1", "POST /graphql PlaceOrder (refused)", "none: it only sorts"].map(asked), [
-  "POST /api/orders | ", "PUT /api/orders/:id | once", "GET /api/orders/:id?open=1 | ", "POST /graphql PlaceOrder | refused", " | none",
+same("a request, however it is dressed", ["`POST /api/orders`", "`PUT /api/orders/{id}` (once)", "GET https://shop.test/api/orders/7?open=1", "POST /graphql PlaceOrder (refused)", "POST /api/orders (with payment)", "none: it only sorts"].map(asked), [
+  "POST /api/orders | ", "PUT /api/orders/:id | once", "GET /api/orders/:id?open=1 | ", "POST /graphql PlaceOrder | refused", "POST /api/orders | with payment", " | none",
 ]);
-same("and what is none", ["the save", "POST api/orders", "POST /api/orders (twice)", "GET /api/orders (once)"].map(parseRequest), [null, null, null, null]);
+same("and what is none", ["the save", "POST api/orders", "POST /api/orders (twice)", "GET /api/orders (once)", "GET /api/orders (with payment)", "POST /api/orders (with)"].map(parseRequest), Array(6).fill(null));
 const contract = (...scenarios) => ["# Order", "- **Who:** Ava", "- **Goal:** a mug", ...scenarios].join("\n");
 const scenario = (title, request, lasts = "in the history") => `## ${title}\n- **Do:** order\n  two of them\n- **See:** 27.00\n- **Lasts:** ${lasts}\n- **Request:** ${request}\n- **Catches:** a loss`;
 const complaints = (text) => parseContract(text).problems.map(({ line, message }) => `${line}: ${message}`);
@@ -120,6 +120,16 @@ same("a new record is known by what the app gave it", marksOf(numbered, placed(1
 same("and shown twice in a list, once under another number", doubledReply('{"rows":[{"id":1049},{"id":1050,"total":9}]}', ["1050"]), '{"rows":[{"id":1049},{"id":1050,"total":9},{"id":7001050,"total":9}]}');
 same("a list without it stays as it is", doubledReply('[{"id":1049}]', ["1050"]), null);
 
+const without = (reply, marks = ["1050"]) => JSON.parse(withoutPart(JSON.stringify(reply), "payment", marks) ?? "null");
+const [paid, mine] = [{ id: 1049, payment: { by: "card" } }, { id: 1050, payment: { by: "card" } }];
+same("a payment that never landed, in a list", without({ rows: [paid, mine] }), { rows: [paid, { id: 1050, payment: null }] });
+same("next to the order instead of in it", without({ order: { id: 1050 }, payment: "paid" }), { order: { id: 1050 }, payment: null });
+same("deeper in it", without({ id: 1050, bill: { payment: true } }), { id: 1050, bill: { payment: false } });
+same("as rows of its own", without({ orders: [{ id: 1050 }], payment: [{ order: 1049 }, { order: 1050 }] }), { orders: [{ id: 1050 }], payment: [{ order: 1049 }] });
+same("as rows that do not say whose they are", without({ id: 1050, payment: [{ by: "card" }] }), { id: 1050, payment: [] });
+same("any payment, when nothing tells the order apart", without([paid, mine], []), [{ id: 1049, payment: null }, { id: 1050, payment: null }]);
+same("no payment to leave out", [{ rows: [paid] }, { id: 1050 }, { id: 1050, payment: null }, { orders: [{ id: 1050 }], payment: "all" }].map((reply) => without(reply)), [null, null, null, null]);
+
 // ---- healthy app ----------------------------------------------------------
 /** @param {object} [changes] */
 const run = (changes) => ({ status: "passed", ok: true, mustFail: false, checks: 1, checkFailed: false, lastCheck: "", error: "", failedAt: "", requests: [order], asserts: [], moves: [], repeat: 0, broke: true, ...changes });
@@ -160,7 +170,7 @@ healthy("a refusal after which nothing lasts", [run({ requests: [refusal] }), ru
 healthy("no assertion at all", [run({ ...looked, checks: 0 }), run()], "rejected", order.key, "", true);
 healthy("a refusal the contract did not expect", [run({ ...looked, requests: [refusal] }), run()], "rejected", order.key, "", true);
 same("only what a contract settled beforehand", [[run(), "none"], [run({ status: "skipped" }), "none"]].map(([r, mode]) => Boolean(judgeHealthy([r, r], { key: null, mode, lasts: false }).settled)), [true, false]);
-same("how each is broken", [[order], [order, "once"], [read], [refusal], [cutOff]].map((r) => faultsFor(...r).join()), ["fail,lose", "fail,lose,twice", "fail,wrong", "accept", "accept"]);
+same("how each is broken", [[order], [order, "once"], [order, "with payment"], [read], [refusal], [cutOff]].map((r) => faultsFor(...r).join()), ["fail,lose", "fail,lose,twice", "fail,lose,partial", "fail,wrong", "accept", "accept"]);
 healthy("a twin that fails on its check", [run({ ...failed, mustFail: true }), run({ ...failed, mustFail: true })], "accepted");
 healthy("a twin that fails before it", [run({ ...failed, mustFail: true }), run({ ...failed, mustFail: true, checkFailed: false })], "unproven");
 healthy("a twin that passes", [run({ mustFail: true, ok: false }), run({ mustFail: true, ok: false })], "rejected");
@@ -192,6 +202,11 @@ broken("blind to a second order", [failed, failed, {}], "rejected", order, order
 broken("the app may have seen it was the same order", [failed, failed, { doubt: "Same answer." }], "unproven", order, order.key, "once");
 broken("the app refuses a second order itself", [failed, failed, { broke: false, turnedAway: true }], "accepted, noted", order, order.key, "once");
 broken("notices a second order", [failed, failed, failed], "accepted", order, order.key, "once");
+const half = { ...failed, part: "payment", marks: ["1050"] };
+broken("blind to a missing payment", [failed, failed, { ...half, status: "passed" }], "rejected", order, order.key, "with payment");
+broken("notices a missing payment", [failed, failed, half], "accepted", order, order.key, "with payment");
+broken("but any order's would do", [failed, failed, { ...half, marks: [] }], "accepted, noted", order, order.key, "with payment");
+broken("no payment was ever fetched", [failed, failed, { broke: false }], "unproven", order, order.key, "with payment");
 broken("a refusal nobody misses", [{}], "rejected", refusal, order.key, "refused");
 broken("a refusal that is missed", [failed], "accepted", refusal, order.key, "refused");
 broken("a refusal that cannot be lifted", [{ broke: false }], "unproven", refusal, order.key, "refused");

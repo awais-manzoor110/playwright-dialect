@@ -42,7 +42,7 @@ A scenario that fails here does not hold. It goes in the report as it is, and st
 Run it once, for all scenarios that are left. If that is not all of them, name each with `--scenario "<title>"`. None left?
 Then skip this step.
 
-It runs each test on the healthy app, then breaks the request its scenario names. Count on four or five runs per test,
+It runs each test on the healthy app, then breaks the request its scenario names. Count on four to six runs per test,
 one after the other unless the project's config says otherwise. Do not add `--workers` yourself: tests that share an account get in each
 other's way. If that comes to more than your shell allows for one command, run it in the background and wait to be told that it
 is done. Do not keep looking: every look costs tokens and speeds nothing up. If it stops because the tests open an address it does not know as a test
