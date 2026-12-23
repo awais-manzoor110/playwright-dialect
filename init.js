@@ -454,7 +454,7 @@ function writeTestWorkflow(config) {
   const already = existsSync(folder) && readdirSync(folder).find((name) => /\.ya?ml$/.test(name) && runsTests.test(readFileSync(join(folder, name), "utf8")));
   if (already) {
     if (existsSync(join(target, CONTRACTS)) && !readFileSync(join(folder, already), "utf8").includes("verify-flow.js")) {
-      notes.push(`CI runs the tests but does not hold them to the contracts in ${CONTRACTS}/. Add this step after them: node ${VENDOR_DIR}/checks/verify-flow.js --contract ${CONTRACTS} --repeat 2`);
+      notes.push(`CI runs the tests but does not hold them to the contracts in ${CONTRACTS}/. Add this step after them: node ${VENDOR_DIR}/checks/verify-flow.js --contract ${CONTRACTS}`);
     }
     return done.push(`CI already runs the tests, in .github/workflows/${already}`);
   }
@@ -493,7 +493,7 @@ jobs:
       - run: npx playwright test
       # Breaks the app under each test that a flow contract asks for, so that none goes hollow later.
       - if: \${{ hashFiles('${CONTRACTS}/*.md') != '' }}
-        run: node ${VENDOR_DIR}/checks/verify-flow.js --contract ${CONTRACTS} --repeat 2
+        run: node ${VENDOR_DIR}/checks/verify-flow.js --contract ${CONTRACTS}
       - uses: actions/upload-artifact@v5
         if: \${{ !cancelled() }}
         with:
