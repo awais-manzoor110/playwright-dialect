@@ -340,6 +340,11 @@ it. A test run should never be the reason your app's behaviour changed.
    ask you, also in auto mode and for the agents it starts. The skills say the same to every agent. The hook reads
    the command, so a script that commits on its own gets past it.
 
+   **No more than it takes.** When you ask for tests, the hook reminds Claude to use what the suite already has, to add only what
+   a test calls today, and never to save on the assertions. The reminder comes again when the planner has reported from the
+   background, just before the tests are written. The skill says the same to every agent. It is advice: nothing is refused for being
+   too much. The idea comes from [ponytail](https://github.com/DietrichGebert/ponytail), which does this for all code and is not needed here.
+
    Only what a change *adds* counts. A file that already breaks a rule stays editable, so an old
    suite can be repaired one line at a time.
 
@@ -560,7 +565,8 @@ checks/check-install.js         installs into throwaway projects and runs the ho
                                 and the copied tools as real processes
 checks/check-verify.js          asserts the verifier's verdicts; end to end when given a project
 checks/check-drift.js           asserts docs, rules, fixtures and scripts still agree
-hooks/pre-write.js              refuses a violating write, and reports one made by a shell command
+hooks/pre-write.js              refuses a violating write, reports one made by a shell command, and reminds the
+                                agent to build no more than the tests need
 adapters/test-attribute.md      choosing `id` vs `pwid`, and wiring it into playwright.config
 adapters/{vue,react,angular,svelte}.md   binding the attribute per framework, and each one's traps
 templates/playwright-conventions-stub.md   for repos with no tests yet

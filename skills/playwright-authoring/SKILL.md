@@ -74,6 +74,19 @@ constant) · whether page objects are flat or split into sections that hold thei
 If the dialect file says a hook or helper appears in only a few specs, it is **not** the
 default — do not add it to a new spec unless asked.
 
+## No more than it takes
+
+Stop at the first of these that holds:
+
+1. Neither the contract nor the user asks for it → leave it out.
+2. A page object, fixture or helper does it already → use that.
+3. Playwright does it by itself, such as waiting and retrying → write nothing.
+4. An existing method does it with one more parameter → extend that method.
+5. Only then: the least code that works.
+
+Every method you add is called by a test of today. No base class, wrapper, option or helper for later. **Never save on
+what proves it:** the assertions, with their whole value, the second look after a reload, test data of its own.
+
 ## Write order
 
 1. Step 0, then find the element in the component source / running app.
@@ -82,7 +95,7 @@ default — do not add it to a new spec unless asked.
 4. New method needed → action, query, or assertion (Invariant 4), named in the project's scheme.
 5. Write the spec as page-object calls only, mirroring the sibling spec's shape. Where page objects
    arrive as fixtures, register a new one in the fixture file and destructure it; no `new` in a spec.
-6. Run `node <kit>/checks/check-specs.js <paths>` (or the project's wired equivalent), then the new or changed test
+6. Take out what no test calls. Run `node <kit>/checks/check-specs.js <paths>` (or the project's wired equivalent), then the new or changed test
    once, on this machine or a test environment, never on production. Red? Find out why: fix a mistake in the
    test, but when the app is wrong, leave the test red and report it.
 
