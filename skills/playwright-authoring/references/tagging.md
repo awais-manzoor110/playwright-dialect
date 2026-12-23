@@ -7,8 +7,8 @@ the project writes them in. Match it; don't introduce a second convention.
 ## The two forms
 
 ```js
-test("L205-06 place an order @smoke", async ({ ordersPage }) => {});   // in the title
-test("L205-06 place an order", { tag: ["@smoke"] }, async ({ ordersPage }) => {});   // option (Playwright 1.42+)
+test("ORD-12 place an order @smoke", async ({ ordersPage }) => {});   // in the title
+test("ORD-12 place an order", { tag: ["@smoke"] }, async ({ ordersPage }) => {});   // option (Playwright 1.42+)
 ```
 
 Both are selected with `--grep @smoke`. The option form keeps titles readable and is the better
