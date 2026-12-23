@@ -31,9 +31,17 @@
 
 - **Do:** type a name, press "Order"
 - **See:** "Order 1041 placed"
-- **Lasts:** after a reload the list says that the order is paid
+- **Lasts:** after a reload the list says that $42.00 was paid
 - **Request:** `POST /api/orders` (with payment)
-- **Catches:** the order is saved and its payment is not, so the customer is asked to pay again
+- **Catches:** the order is saved and its payment is not, or with another amount
+
+## the amount is taken for granted
+
+- **Do:** the same, but this test only looks whether the order is paid
+- **See:** "Order 1041 placed"
+- **Lasts:** after a reload the list says that $42.00 was paid
+- **Request:** `POST /api/orders` (with payment)
+- **Catches:** the same bug, if only the test looked at the amount
 
 ## the payment is taken for granted
 

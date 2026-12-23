@@ -248,13 +248,40 @@ export function doubledReply(text, marks) {
 /** `with payment`, as a contract puts it → `payment`: what has to be kept along with the record. */
 export const partOf = (mode = "") => /^with ([\w-]+)$/.exec(mode)?.[1] ?? null;
 
+/** `payment_id` and `paymentId`, but not `paid`. No test can know what an id should be. */
+const ID_NAME = /(^|_)id$|I[dD]$/;
+/** "42.00" or "$1,234.50". A whole number in quotes is more often an id, or the end of a card number. */
+const MONEY = /^\D{0,4}\d[\d.,]*[.,]\d+\D{0,4}$/;
+/**
+ * 42 → 80142. It ends as it did, so a check that only looks for "42" somewhere does not notice. It shows in cents and in
+ * whole dollars, is hardly on the page by chance, not even for 0, and leaves a time in milliseconds a valid date.
+ */
+const misstate = (value) => value.replace(/\d/, "801$&");
+/** An amount by its digits alone, because a page may show 4250 as $42.50 and 42 as $42.00. */
+const digitsOf = (figure) => String(figure).replace(/\D/g, "").replace(/0+$/, "");
+
+/** Does a page show one of these figures, however it writes them? @param {string} text @param {(string | number)[]} figures */
+export function showsFigure(text, figures) {
+  const wanted = new Set(figures.map(digitsOf));
+  return (text.match(/\d[\d.,'’\u00a0\u202f]*/g) ?? []).some((shown) => wanted.has(digitsOf(shown)));
+}
+
 /**
  * A later reply in which a record that was saved lacks one part, such as an order without its payment.
  * That is the bug where one call has to save two things, and only one of them lands. Other records
  * keep theirs, or a test that looks at the wrong one would seem to notice. Null when there is no such part in it.
+ *
+ * Given `figures`, the part is there but its figures are wrong, such as a payment of another amount. The wrong
+ * ones are added to `figures.wrong`. A number that differs per run may be an id, so it is left alone, and its
+ * name is added to `figures.skipped`. Null when nothing could be made wrong.
+ *
+ * ponytail: every figure in the part goes wrong at once, so a test may notice another one than the amount.
+ * Naming the amount itself, (with amount), settles that. A whole amount that differs per run is skipped too;
+ * compare it with what the test typed in if random quantities get common.
  * @param {string} text @param {string} part @param {string[]} marks what the record is known by; none means any record
+ * @param {{ wrong: (string | number)[], skipped: string[] } | null} [figures]
  */
-export function withoutPart(text, part, marks) {
+export function withoutPart(text, part, marks, figures = null) {
   let gone = 0;
   const isObject = (value) => value !== null && typeof value === "object";
   const isEmpty = (value) => value === null || value === "" || value === false || (Array.isArray(value) && value.length === 0);
@@ -263,8 +290,22 @@ export function withoutPart(text, part, marks) {
   /** Is it about this record, rather than a list with this record somewhere in it? */
   const isAbout = (value) => !Array.isArray(value) && Object.values(value).some((v) => (isObject(v) ? isAbout(v) : isMark(v)));
   const each = (value, change) => (Array.isArray(value) ? value.map((v) => change(v)) : Object.fromEntries(Object.entries(value).map(([k, v]) => [k, change(v, k)])));
+  const wrong = (value, key = part) => {
+    if (isObject(value)) return each(value, wrong);
+    const isFigure = typeof value === "number" || (typeof value === "string" && MONEY.test(value));
+    if (!isFigure || ID_NAME.test(key)) return value;
+    if (isMark(value)) {
+      figures.skipped.push(key);
+      return value;
+    }
+    gone += 1;
+    const other = typeof value === "number" ? Number(misstate(String(value))) : misstate(value);
+    figures.wrong.push(other);
+    return other;
+  };
   const strip = (value, key) => {
     if (key === part && !isEmpty(value)) {
+      if (figures) return wrong(value);
       gone += 1;
       return Array.isArray(value) ? [] : typeof value === "boolean" ? false : null;
     }
@@ -273,6 +314,7 @@ export function withoutPart(text, part, marks) {
   const visit = (value, key) => {
     if (!isObject(value)) return value;
     if (key === part && Array.isArray(value) && value.some(mentions)) {
+      if (figures) return value.map((row) => (mentions(row) ? wrong(row) : row));
       gone += 1; // rows of their own, that say which record they belong to
       return value.filter((row) => !mentions(row));
     }
@@ -303,6 +345,7 @@ const FAULTS = {
   lose: "only pretends to save",
   twice: "is saved twice",
   partial: "is kept without its other part",
+  misstated: "is kept with its other part wrong",
   wrong: "answers with other names and numbers",
   accept: "is accepted after all",
 };
@@ -312,7 +355,7 @@ export function faultsFor(request, mode = "") {
   if (wasRefused(request)) return ["accept"];
   if (!succeeded(request)) return ["fail"];
   if (request.save === false) return ["fail", "wrong"];
-  return mode === "once" ? ["fail", "lose", "twice"] : partOf(mode) ? ["fail", "lose", "partial"] : ["fail", "lose"];
+  return mode === "once" ? ["fail", "lose", "twice"] : partOf(mode) ? ["fail", "lose", "partial", "misstated"] : ["fail", "lose"];
 }
 
 /** The checks a test makes after the request once it has gone to look again: a reload, another page, another user. */
@@ -424,6 +467,11 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
     const tries = runs.filter((r) => r.repeat === index && r.broke && ["passed", "failed", "timedOut"].includes(r.status));
     if (tries.length === 0) {
       if (fault === "wrong") continue; // not JSON, or nothing in it: that it can fail is all there is to show
+      if (fault === "misstated") {
+        const skipped = [...new Set(runs.find((r) => r.repeat === index)?.figures?.skipped)];
+        if (skipped.length > 0) notes.push(`No wrong figure was tried in the ${part}, because every number in it differs per run, as an id does: ${skipped.join(", ")}. If one of them is an amount, nothing shows that the test would notice a wrong one. Have the test use a fixed price and quantity, so that it is the same every time.`);
+        continue;
+      }
       if (runs.some((r) => r.repeat === index && r.turnedAway)) {
         notes.push(`The app turns a second copy of ${key} away itself, and no list the page read later held the record, so nothing shows whether the test would notice two. Make sure it counts them.`);
         continue;
@@ -438,6 +486,11 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
     [seen[fault]] = tries;
     const green = tries.find((r) => r.status === "passed");
     if (!green) continue;
+    if (fault === "misstated" && !green.shown) {
+      delete seen[fault];
+      notes.push(`The ${part} was also kept with a wrong figure, and the test stayed green. No page showed that figure when the test ended. If one does, end the test there and check the exact figure.`);
+      continue;
+    }
     if (green.doubt) return unproven(`${green.doubt} The test stayed green, which may be right.`);
     if (request.varies) return unproven(`${key} is not sent equally often in every run, so earlier saves were broken along with the last. The test stayed green, which may be right.`);
     const silent = green.checks === 0 ? " It runs no assertion at all." : "";
@@ -447,6 +500,7 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
         lose: `${key} answered as if it had saved, but saved nothing, and the test stayed green.`,
         twice: `${key} was saved twice and the test stayed green.`,
         partial: `${key} was saved without its ${part}, while its own reply said that all went well, and the test stayed green.`,
+        misstated: `${key} was saved with a wrong figure in its ${part}, the page showed it, and the test stayed green.`,
         wrong: `${key} answered with other names and numbers, and the test stayed green.`,
         accept: `${key} was accepted instead of refused, and the test stayed green.`,
       }[fault] +
@@ -456,6 +510,7 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
           lose: ` Either it never looks where the result is kept (after a reload, or as the next person who needs it), or it finds what an earlier run left there. If the request only reads or calculates, name it as "${key} (read-only)".`,
           twice: " Count the records it leaves behind.",
           partial: ` Check the ${part} where it is kept as well: after a reload, or on the page that lists it.`,
+          misstated: " Check the exact figure, such as the amount, not only that there is one.",
           wrong: " Check what the page shows, not only that it shows something.",
         }[fault] ?? "") +
         assumed,

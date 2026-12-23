@@ -30,7 +30,8 @@ POST /ajax.php?action=save. After it, in brackets:
 
     (once)        it must happen exactly once, whatever the user clicks
     (with payment) two things have to come of it: the order, and its payment. Any field will do, by the name it
-                  has in what the app sends when the page is opened again
+                  has in what the app sends when the page is opened again. It goes missing, and then its
+                  figures are wrong, so check the exact amount. (with amount) is about that figure alone
     (refused)     the app, or a mock in the test, says no, and that is the point
     (read-only)   it calculates or reads, although it is not a GET
     (never sent)  the point is that the app does not even ask

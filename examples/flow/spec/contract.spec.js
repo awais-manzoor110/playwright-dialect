@@ -37,7 +37,16 @@ test.describe("Keep the promises", () => {
     await ordersPage.placeOrder(name);
     await ordersPage.expectOrderPlaced();
     await ordersPage.open();
-    await ordersPage.expectOrderPaid(name);
+    await ordersPage.expectOrderPaid(name, "$42.00");
+  });
+
+  test("rejected: the amount is taken for granted", async ({ ordersPage }) => {
+    const name = `order-${randomUUID()}`;
+    await ordersPage.open();
+    await ordersPage.placeOrder(name);
+    await ordersPage.expectOrderPlaced();
+    await ordersPage.open();
+    await ordersPage.expectSomePayment(name);
   });
 
   test("rejected: the payment is taken for granted", async ({ ordersPage }) => {

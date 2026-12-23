@@ -21,7 +21,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { parseContract, parseRequest, scenarioOf } from "./lib/flow-contract.js";
 import {
-  absenceNote, chooseRequest, doubledReply, faultsFor, isNamed, isRedirect, isTestHost, judgeBroken, judgeHealthy, marksOf, nameRequest, normalise, sentBy,
+  absenceNote, chooseRequest, doubledReply, faultsFor, isNamed, isRedirect, isTestHost, judgeBroken, judgeHealthy, marksOf, nameRequest, normalise, sentBy, showsFigure,
   TELEMETRY, unsavedReply, withoutPart, wrongReply,
 } from "./lib/flow-rules.js";
 
@@ -130,6 +130,17 @@ same("as rows that do not say whose they are", without({ id: 1050, payment: [{ b
 same("any payment, when nothing tells the order apart", without([paid, mine], []), [{ id: 1049, payment: null }, { id: 1050, payment: null }]);
 same("no payment to leave out", [{ rows: [paid] }, { id: 1050 }, { id: 1050, payment: null }, { orders: [{ id: 1050 }], payment: "all" }].map((reply) => without(reply)), [null, null, null, null]);
 
+const misstated = (reply, part = "payment", marks = ["1050"]) => JSON.parse(withoutPart(JSON.stringify(reply), part, marks, { wrong: [], skipped: [] }) ?? "null");
+same("a payment of another amount", misstated({ id: 1050, payment: { id: 77, by: "card", last4: "4242", amount: 42 } }), { id: 1050, payment: { id: 77, by: "card", last4: "4242", amount: 80142 } });
+same("only in the row of that order", misstated([{ order: 1049, amount: 10 }, { order: 1050, amount: 42 }], "amount"), [{ order: 1049, amount: 10 }, { order: 1050, amount: 80142 }]);
+same("also in rows under that name", misstated({ orders: [{ id: 1050 }], payment: [{ order: 1049, amount: 10 }, { order: 1050, amount: 42 }] }), { orders: [{ id: 1050 }], payment: [{ order: 1049, amount: 10 }, { order: 1050, amount: 80142 }] });
+same("an amount written as text", ["42.00", "$1,234.50"].map((amount) => misstated({ id: 1050, amount }, "amount").amount), ["80142.00", "$8011,234.50"]);
+same("no test can know an id", [misstated({ id: 1050, payment_id: 5512 }, "payment_id"), misstated({ id: 1050, payment: 5512 }, "payment", ["1050", "5512"]), misstated(mine)], [null, null, null]);
+const left = { wrong: [], skipped: [] };
+withoutPart(JSON.stringify({ id: 1050, payment: { id: 77, by: "card", amount: 4250 } }), "payment", ["1050", "4250"], left);
+same("a number that differs per run is named instead", left, { wrong: [], skipped: ["amount"] });
+same("a wrong figure, however the page writes it", [["$80,142.00", 80142], ["$80,142.50", 8014250], ["80\u202f142,00 €", "80142.00"], ["$42.00", 80142], ["8 orders", 8010]].map(([text, figure]) => showsFigure(text, [figure])), [true, true, true, false, false]);
+
 // ---- healthy app ----------------------------------------------------------
 /** @param {object} [changes] */
 const run = (changes) => ({ status: "passed", ok: true, mustFail: false, checks: 1, checkFailed: false, lastCheck: "", error: "", failedAt: "", requests: [order], asserts: [], moves: [], repeat: 0, broke: true, ...changes });
@@ -170,7 +181,7 @@ healthy("a refusal after which nothing lasts", [run({ requests: [refusal] }), ru
 healthy("no assertion at all", [run({ ...looked, checks: 0 }), run()], "rejected", order.key, "", true);
 healthy("a refusal the contract did not expect", [run({ ...looked, requests: [refusal] }), run()], "rejected", order.key, "", true);
 same("only what a contract settled beforehand", [[run(), "none"], [run({ status: "skipped" }), "none"]].map(([r, mode]) => Boolean(judgeHealthy([r, r], { key: null, mode, lasts: false }).settled)), [true, false]);
-same("how each is broken", [[order], [order, "once"], [order, "with payment"], [read], [refusal], [cutOff]].map((r) => faultsFor(...r).join()), ["fail,lose", "fail,lose,twice", "fail,lose,partial", "fail,wrong", "accept", "accept"]);
+same("how each is broken", [[order], [order, "once"], [order, "with payment"], [read], [refusal], [cutOff]].map((r) => faultsFor(...r).join()), ["fail,lose", "fail,lose,twice", "fail,lose,partial,misstated", "fail,wrong", "accept", "accept"]);
 healthy("a twin that fails on its check", [run({ ...failed, mustFail: true }), run({ ...failed, mustFail: true })], "accepted");
 healthy("a twin that fails before it", [run({ ...failed, mustFail: true }), run({ ...failed, mustFail: true, checkFailed: false })], "unproven");
 healthy("a twin that passes", [run({ mustFail: true, ok: false }), run({ mustFail: true, ok: false })], "rejected");
@@ -203,10 +214,14 @@ broken("the app may have seen it was the same order", [failed, failed, { doubt: 
 broken("the app refuses a second order itself", [failed, failed, { broke: false, turnedAway: true }], "accepted, noted", order, order.key, "once");
 broken("notices a second order", [failed, failed, failed], "accepted", order, order.key, "once");
 const half = { ...failed, part: "payment", marks: ["1050"] };
-broken("blind to a missing payment", [failed, failed, { ...half, status: "passed" }], "rejected", order, order.key, "with payment");
-broken("notices a missing payment", [failed, failed, half], "accepted", order, order.key, "with payment");
-broken("but any order's would do", [failed, failed, { ...half, marks: [] }], "accepted, noted", order, order.key, "with payment");
-broken("no payment was ever fetched", [failed, failed, { broke: false }], "unproven", order, order.key, "with payment");
+broken("blind to a missing payment", [failed, failed, { ...half, status: "passed" }, failed], "rejected", order, order.key, "with payment");
+broken("notices a missing payment, and a wrong one", [failed, failed, half, failed], "accepted", order, order.key, "with payment");
+broken("blind to a wrong amount on the page", [failed, failed, half, { shown: true }], "rejected", order, order.key, "with payment");
+broken("a wrong amount that no page showed", [failed, failed, half, {}], "accepted, noted", order, order.key, "with payment");
+broken("an amount that may be an id", [failed, failed, half, { broke: false, figures: { wrong: [], skipped: ["amount"] } }], "accepted, noted", order, order.key, "with payment");
+broken("a payment without an amount", [failed, failed, half, { broke: false }], "accepted", order, order.key, "with payment");
+broken("but any order's would do", [failed, failed, { ...half, marks: [] }, failed], "accepted, noted", order, order.key, "with payment");
+broken("no payment was ever fetched", [failed, failed, { broke: false }, { broke: false }], "unproven", order, order.key, "with payment");
 broken("a refusal nobody misses", [{}], "rejected", refusal, order.key, "refused");
 broken("a refusal that is missed", [failed], "accepted", refusal, order.key, "refused");
 broken("a refusal that cannot be lifted", [{ broke: false }], "unproven", refusal, order.key, "refused");

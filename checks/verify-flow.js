@@ -6,7 +6,8 @@
 //      the app: a mocked save proves nothing.
 //   2. The request that matters is broken, and the test has to go red every time:
 //        a save      fails, and then answers "saved" while saving nothing; with (once), is also
-//                    saved twice; with (with payment), is also kept without its payment
+//                    saved twice; with (with payment), is also kept without its payment,
+//                    and then with a wrong amount in it
 //        a read      fails, and then answers with other names and numbers
 //        a refusal   is accepted after all, whether the app refused it or a mock in the test did
 //      One more healthy run goes in among these: a test that fails there too has noticed nothing.

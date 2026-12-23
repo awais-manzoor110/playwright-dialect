@@ -64,9 +64,14 @@ export default class OrdersPage {
     await expect(this.page.locator(`#order-list [id="${name}"]`)).toHaveCount(1);
   }
 
-  /** @param {string} name */
-  async expectOrderPaid(name) {
-    await expect(this.page.locator(`#${name}`)).toHaveText(`${name} paid`);
+  /** @param {string} name @param {string} amount */
+  async expectOrderPaid(name, amount) {
+    await expect(this.page.locator(`#${name}`)).toHaveText(`${name} paid ${amount}`);
+  }
+
+  /** True as well for another amount. @param {string} name */
+  async expectSomePayment(name) {
+    await expect(this.page.locator(`#${name}`)).toContainText(`${name} paid`);
   }
 
   /** True as well when it is there twice. @param {string} name */
