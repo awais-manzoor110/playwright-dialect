@@ -26,7 +26,7 @@ only the facts that differ between projects.
 | Spec directory | `<path>` |
 | Page-object directory | `<path>` |
 | Page-object class suffix | `Page` / `Section` / none |
-| Test title id format | `<e.g. L###-##, or none>` |
+| Test title id format | `<e.g. ORD-##, or none>` |
 | Tags in test titles | `<e.g. @smoke @regression, or none>` |
 
 ## Test entry point & fixtures
@@ -34,6 +34,7 @@ only the facts that differ between projects.
 | Fact | Decision |
 |---|---|
 | Specs import `test` from | `<@playwright/test, or the project's fixture barrel>` |
+| Page objects reach a spec | `<as fixtures, registered in <file>; or built in the spec>` |
 | Fixtures available to a test | `<names>` |
 | How a spec gets an authenticated page | `<fixture or test.use({...}) usage>` |
 | How a spec deep-links to a record | `<fixture name + usage>` |
@@ -45,13 +46,14 @@ only the facts that differ between projects.
 |---|---|
 | Method-name suffix | `<none, or the suffix and why>` |
 | Method-name prefixes | `<click/get/expect, or the project's set>` |
-| Structure | `<flat, or sections holding a `parent` back-reference>` |
+| Structure | `<flat, or sections that hold the screen they belong to>` |
 | Shared helpers | `<visibility assertion, timeout constant, screenshot helper — name + import path>` |
 
 ## Locators
 
 | Fact | Decision |
 |---|---|
+| Locate elements by | `<role and label, or the test attribute below>` |
 | Test attribute | `id` / `pwid` / `data-testid` — one only, never two. See `<kit>/adapters/test-attribute.md` |
 | `testIdAttribute` set in playwright.config | `<yes → getByTestId() resolves it, or no>` |
 | Repeated-element key | `<the data field rows are keyed on>` |
