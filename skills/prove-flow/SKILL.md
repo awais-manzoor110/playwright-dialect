@@ -48,7 +48,9 @@ for its report; do not plan alongside it. Tell the user the scenarios, one line 
 Follow the `playwright-authoring` skill, one test per scenario, with the scenario's title inside the test's title.
 Write them for the contract, not for the script that will judge them: do not read `verify-flow.js` or its `lib`.
 After the step that matters, check what the page says, then go and look again as **Lasts** says, and check there.
-Use `<kit>/checks/check-specs.js`, then run the new tests once.
+Put every value that **See** and **Lasts** state in an assertion, the whole message included: a missing one costs another round.
+Use `<kit>/checks/check-specs.js`, then run the new tests once, and after a fix only those that failed. Leave the number of workers to the
+project's config: tests that share an account cannot run side by side.
 
 A test that fails because the app does not do what the contract says has found a bug. Leave it red and
 report it. No `skip`, no `fixme`, no softer assertion, and no fix in the app unless the user asked for one.
@@ -64,7 +66,7 @@ For an issue, compare the failure with the report:
 
 Start a new `flow-verifier` with the user's words, the issue if there is one, the contract's path, `<kit>` and the
 options the run needs, such as `--project=chromium`. Nothing about how you wrote the tests or why they should
-pass. Wait for its report.
+pass. Then wait for its report, however long it takes. Do not look how far it is: each look has you read this whole session again.
 
 For everything that does not hold, by whose problem it is:
 
@@ -74,7 +76,8 @@ For everything that does not hold, by whose problem it is:
 - **app** → for the report. The test stays as it is.
 - **environment** → fix it if you can without touching the app, otherwise tell the user.
 
-After a change to a test or the contract, ask a new `flow-verifier`. After three verdicts that are still
+After a change to a test or the contract, ask a new `flow-verifier`, and name the scenarios it has to judge: those that did not
+hold or were left out of the run, and any whose test uses something you changed since, such as a page object. The others keep their verdict. After three verdicts that are still
 `NOT PROVEN` because of a test or the contract, stop and show the user where it is stuck.
 
 ## 5. Report

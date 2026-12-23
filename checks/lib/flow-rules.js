@@ -346,7 +346,14 @@ export function judgeHealthy(runs, { key: named, mode = "", lasts }) {
   if (request.handledBy !== "app") {
     return unproven(`The test intercepts ${request.key} itself, which leaves nothing here to break.`);
   }
-  const replies = repliesTo(request, runs);
+  let replies = repliesTo(request, runs);
+  // An app that saves by itself does not do so equally often in every run. What can be compared then is the
+  // last time, and what has to be broken is everything from the earliest of those on.
+  const finals = runs.map((run) => run.requests.findLast((r) => r.key === request.key && (!named || isNamed(r, named)) && succeeded(r)));
+  if (request.save !== false && finals.every(Boolean) && new Set(finals.map((r) => r.nth)).size > 1) {
+    replies = finals.flatMap((final, i) => repliesTo(final, [runs[i]]));
+    Object.assign(request, { nth: Math.min(...finals.map((r) => r.nth)), varies: true });
+  }
   if (faultsFor(request).includes("lose") && replies.length < 2) {
     return unproven(`The reply to ${request.key} could not be recorded, so a lost save could not be imitated. ${request.trouble ?? "If this was not Chromium, try it there."}`);
   }
@@ -355,7 +362,8 @@ export function judgeHealthy(runs, { key: named, mode = "", lasts }) {
 
 /**
  * Second half: what happened when that request was broken. `runs` hold the fault's index in
- * `repeat`, and `broke` once the fault was really applied.
+ * `repeat`, and `broke` once the fault was really applied. In the repeats after the last fault
+ * nothing was broken, so going red there takes the meaning out of every other red.
  * @param {any} request @param {any[]} runs @param {{ key: string | null, mode?: string }} wanted
  */
 export function judgeBroken(request, runs, { key: named, mode = "" }) {
@@ -363,7 +371,15 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
   const assumed = named ? "" : ` ${key} was assumed to be the request that matters; name another with --request.`;
   const seen = {};
   const notes = [];
-  for (const [index, fault] of faultsFor(request, mode).entries()) {
+  const faults = faultsFor(request, mode);
+  const intact = runs.filter((r) => r.repeat >= faults.length);
+  const fell = intact.find((r) => ["failed", "timedOut"].includes(r.status));
+  const noProof =
+    fell &&
+    reject(
+      `It passed at first, but failed on a healthy app among its broken runs, so going red proves nothing. It is flaky, needs a test that runs before it, or trips over what a failed run leaves behind: each run has to set up what it needs. ${fell.failedAt} ${fell.error}`,
+    );
+  for (const [index, fault] of faults.entries()) {
     const tries = runs.filter((r) => r.repeat === index && r.broke && ["passed", "failed", "timedOut"].includes(r.status));
     if (tries.length === 0) {
       if (fault === "wrong") continue; // not JSON, or nothing in it: that it can fail is all there is to show
@@ -371,7 +387,7 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
         notes.push(`The app turns a second copy of ${key} away itself, and no list the page read later held the record, so nothing shows whether the test would notice two. Make sure it counts them.`);
         continue;
       }
-      return unproven(
+      return noProof || unproven(
         `${key} was not sent again when the test was re-run, so it could not be broken.${assumed}`,
       );
     }
@@ -379,6 +395,7 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
     const green = tries.find((r) => r.status === "passed");
     if (!green) continue;
     if (green.doubt) return unproven(`${green.doubt} The test stayed green, which may be right.`);
+    if (request.varies) return unproven(`${key} is not sent equally often in every run, so earlier saves were broken along with the last. The test stayed green, which may be right.`);
     const silent = green.checks === 0 ? " It runs no assertion at all." : "";
     return blame(request, named)(
       {
@@ -398,7 +415,10 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
         assumed,
     );
   }
+  if (noProof) return noProof;
+  if (!intact.some((r) => r.status === "passed")) return unproven("It was not run on a healthy app among its broken runs, so nothing shows that it went red for the fault.");
   const { fail, lose, accept: accepted } = seen;
+  if (request.varies) notes.push(`${key} is not sent equally often in every run, so earlier saves were broken along with the last. See whether it went red at the step this is about.`);
   // The first red check ends a test, so what comes after it has not been seen to notice anything.
   const cutShort = [lose ?? accepted].find((run) => run && request.later?.length > 0 && !run.requests.some((r) => isNamed(r, named ?? key) && laterChecks(run, r).length > 0));
   if (cutShort) {

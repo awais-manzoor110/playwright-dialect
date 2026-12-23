@@ -84,6 +84,7 @@ const VENDORED = [
 /** The contracts the planner writes. Not in `.claude`, where an agent has to ask before every write. */
 const CONTRACTS = "playwright-flows";
 const HOOK_EVENTS = {
+  UserPromptSubmit: null, // knows no matcher: the hook reads the prompt itself
   PreToolUse: "Write|Edit|MultiEdit|Bash|PowerShell",
   // Nothing says up front which files a command or an MCP tool will write, so those come after.
   PostToolUse: "Bash|PowerShell|mcp__.*",
@@ -364,7 +365,7 @@ function wireHook(mode) {
     // An earlier version did not look at commands before they ran.
     for (const entry of entries) if (entry?.matcher === "Write|Edit|MultiEdit" && JSON.stringify(entry.hooks ?? "").includes("pre-write.js")) entry.matcher = matcher;
     const wired = entries.flatMap((entry) => entry?.hooks ?? []).find((h) => `${h?.command} ${h?.args}`.includes("pre-write.js"));
-    if (!wired) entries.push({ matcher, hooks: [{ type: "command", command: "node", args: [script] }] });
+    if (!wired) entries.push({ ...(matcher && { matcher }), hooks: [{ type: "command", command: "node", args: [script] }] });
     // From an earlier run: the kit may have moved since, or be called in a way that breaks on a space.
     else if (/^node( "?[^"]*pre-write\.js"?)?$/.test(wired.command)) Object.assign(wired, { command: "node", args: [script] });
   }
@@ -454,7 +455,7 @@ function writeTestWorkflow(config) {
   const already = existsSync(folder) && readdirSync(folder).find((name) => /\.ya?ml$/.test(name) && runsTests.test(readFileSync(join(folder, name), "utf8")));
   if (already) {
     if (existsSync(join(target, CONTRACTS)) && !readFileSync(join(folder, already), "utf8").includes("verify-flow.js")) {
-      notes.push(`CI runs the tests but does not hold them to the contracts in ${CONTRACTS}/. Add this step after them: node ${VENDOR_DIR}/checks/verify-flow.js --contract ${CONTRACTS} --repeat 2`);
+      notes.push(`CI runs the tests but does not hold them to the contracts in ${CONTRACTS}/. Add this step after them: node ${VENDOR_DIR}/checks/verify-flow.js --contract ${CONTRACTS}`);
     }
     return done.push(`CI already runs the tests, in .github/workflows/${already}`);
   }
@@ -493,7 +494,7 @@ jobs:
       - run: npx playwright test
       # Breaks the app under each test that a flow contract asks for, so that none goes hollow later.
       - if: \${{ hashFiles('${CONTRACTS}/*.md') != '' }}
-        run: node ${VENDOR_DIR}/checks/verify-flow.js --contract ${CONTRACTS} --repeat 2
+        run: node ${VENDOR_DIR}/checks/verify-flow.js --contract ${CONTRACTS}
       - uses: actions/upload-artifact@v5
         if: \${{ !cancelled() }}
         with:
