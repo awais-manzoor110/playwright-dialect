@@ -16,18 +16,22 @@ stalled migration nobody decided about — say so rather than quietly picking th
 
 ## The same page object in both
 
-The structure is identical; only the type surface changes.
+The structure is identical, line for line: the same methods in the same order, the same export, the
+same fixtures. Only what TypeScript writes as syntax and JavaScript as JSDoc differs.
 
 | Concern | JavaScript | TypeScript |
 |---|---|---|
 | Constructor | `constructor(page) { this.page = page; }` | `constructor(private readonly page: Page) {}` |
 | Param + return types | JSDoc `@param` / `@returns` | annotations; drop the JSDoc types |
-| Named-state union | `@param {"Open" \| "Close"} action` | `action: "Open" \| "Close"` |
+| Named-state union | `@param {"shown" \| "hidden"} state` | `state: "shown" \| "hidden"` |
 | Internal helper | `#row(id)` or `_row(id)` | `private row(id): Locator` |
 | Imports | `import { expect } from "@playwright/test"` | add `import type { Locator, Page }` |
+| Own modules | `"../pages/ordersPage.js"`, with the extension | `"../pages/ordersPage"` |
+| Fixtures | `/** @type {ReturnType<typeof base.extend<{ ordersPage: OrdersPage }>>} */` above `base.extend({ … })` | `base.extend<{ ordersPage: OrdersPage }>({ … })` |
+| Export | default or named, as the suite does | the same |
 
 TypeScript makes the invariants partly self-enforcing, which is worth using: a method typed
-`Promise<void>` cannot silently start returning a `Locator`, and a `"Open" | "Close"` parameter
+`Promise<void>` cannot silently start returning a `Locator`, and a `"shown" | "hidden"` parameter
 rejects `true` at compile time rather than in review.
 
 ## Rules that shift slightly under TypeScript
