@@ -138,6 +138,9 @@ healthy("no request", [run({ requests: [] }), run({ requests: [] })], "unproven"
 healthy("the named one is never sent", [run(), run()], "unproven", "POST /api/refunds");
 healthy("a reply read only once", [run(), run({ requests: [{ ...order, reply: null }] })], "unproven");
 healthy("a refusal is no example of a save", [run(), run({ requests: [{ ...order, status: 409 }] })], "unproven");
+const savedAgain = { ...order, nth: order.nth + 1 };
+healthy("saved more often in one run than in the other", [run({ requests: [order, savedAgain] }), run()], "break it");
+same("and then broken from the earliest last one on", (({ request: { nth, varies }, replies }) => [nth, varies, replies.length])(judgeHealthy([run({ requests: [{ ...order }, { ...savedAgain }] }), run()], { key: null })), [order.nth, true, 2]);
 healthy("created once, updated the next time", [run(), run({ requests: [{ ...order, status: 200 }] })], "break it");
 healthy("which does not matter for a calculation", [run(), run({ requests: [{ ...order, reply: null }] })], "break it", order.key, "read-only");
 const refusal = request(order.key, { status: 402 });
@@ -162,15 +165,20 @@ healthy("a twin that fails on its check", [run({ ...failed, mustFail: true }), r
 healthy("a twin that fails before it", [run({ ...failed, mustFail: true }), run({ ...failed, mustFail: true, checkFailed: false })], "unproven");
 healthy("a twin that passes", [run({ mustFail: true, ok: false }), run({ mustFail: true, ok: false })], "rejected");
 
-// ---- broken app: one repeat per fault, in the order of faultsFor() ----------
-const broken = (label, faults, expected, target = order, key = null, mode = "") => {
-  const { verdict, note } = judgeBroken(target, faults.map((changes, repeat) => run({ ...changes, repeat })), { key, mode });
+// ---- broken app: one repeat per fault, in the order of faultsFor(), and then a healthy one ----------
+const broken = (label, faults, expected, target = order, key = null, mode = "", intact = {}) => {
+  const { verdict, note } = judgeBroken(target, [...faults, { broke: false, ...intact }].map((changes, repeat) => run({ ...changes, repeat })), { key, mode });
   same(label, note ? `${verdict}, noted` : verdict, expected);
 };
 broken("red both times", [failed, failed], "accepted");
 const later = { ...order, later: ["o.js:9"] };
 broken("red before it looked again", [failed, { ...failed, failedAt: "s.js:3" }], "accepted, noted", later);
 broken("red where it looked again", [failed, { ...failed, ...looked }], "accepted", later);
+broken("red with nothing broken as well", [failed, failed], "rejected", order, null, "", failed);
+broken("too early to send anything, broken or not", [{ ...failed, broke: false }, { ...failed, broke: false }], "rejected", order, null, "", failed);
+broken("skipped when nothing was broken", [failed, failed], "unproven", order, null, "", { status: "skipped" });
+broken("red, whichever save it was", [failed, failed], "accepted, noted", { ...order, varies: true });
+broken("green, whichever save it was", [failed, {}], "unproven", { ...order, varies: true });
 broken("green when the save fails", [{}, failed], "rejected");
 broken("green when the save is lost", [failed, {}], "rejected");
 broken("never sent again", [failed, { ...failed, broke: false }], "unproven");

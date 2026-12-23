@@ -9,6 +9,9 @@
 //                    saved twice
 //        a read      fails, and then answers with other names and numbers
 //        a refusal   is accepted after all, whether the app refused it or a mock in the test did
+//      One more healthy run goes in among these: a test that fails there too has noticed nothing.
+//
+// Only tests with something to break take part in 2, because every run costs as much as the test does.
 //
 // Neither the app nor the tests are edited. Requests are intercepted from outside, by
 // lib/flow-probe.js; what counts as proof is in lib/flow-rules.js.
@@ -20,6 +23,8 @@
 //
 //   --contract <file or folder>  run the tests a flow contract asks for, break the request each
 //                                scenario names, and reject a scenario that no test covers
+//   --scenario "<title>"         only this scenario of the contract, such as one whose test was changed.
+//                                Repeat it for each.
 //   --check                      only read the contract, and say what is missing from it
 //   --request "<METHOD /path>"   without a contract: the request that matters; for GraphQL
 //                                "POST /graphql PlaceOrder". What a contract says after it works
@@ -27,9 +32,12 @@
 //                                the last successful save is assumed, and named.
 //   --test-host <host>           this host is a test environment. Without it only this machine is,
 //                                because every run saves real records. Repeat it for each host.
-//   --repeat <n>                 healthy runs per test: 5 by default, at least 2
+//   --repeat <n>                 healthy runs per test, the one among the broken ones included: 3 by
+//                                default. Two always come first, because it takes two to compare.
 //   --json                       machine-readable
-// Everything else (paths, --project, --grep, --config, --workers) goes to `playwright test`.
+// Everything else (paths, --project, --grep, --config, --workers) goes to `playwright test`. How many
+// tests run at once is up to the project's config, or --workers. To divide the work over CI jobs, give each
+// its own --contract or --scenario: --shard would deal the healthy and the broken runs out differently.
 //
 // One browser is enough, and Chromium proves the most. If one Chromium project has every test, only
 // that one is used, unless you name others with --project.
@@ -56,24 +64,31 @@ const takeValue = (name) => {
   if (at === -1) return null;
   return args[at] === name ? (args.splice(at, 2)[1] ?? "") : args.splice(at, 1)[0].slice(name.length + 1);
 };
+const takeAll = (name) => {
+  const values = [];
+  for (let value = takeValue(name); value !== null; value = takeValue(name)) values.push(value);
+  return values;
+};
 
 const asJson = take("--json");
 const onlyCheck = take("--check");
 const contractPath = takeValue("--contract");
 const requestArg = takeValue("--request");
-const repeat = Number(takeValue("--repeat") ?? 5);
-const hosts = [];
-for (let host = takeValue("--test-host"); host !== null; host = takeValue("--test-host")) hosts.push(host);
+const repeat = Number(takeValue("--repeat") ?? 3);
+const hosts = takeAll("--test-host");
+const picked = takeAll("--scenario");
 
 function stop(message) {
   console.error(`verify-flow: ${message}`);
   process.exit(2);
 }
 if (!Number.isInteger(repeat) || repeat < 2) stop("--repeat must be a whole number, 2 or more");
+if (args.some((a) => a.startsWith("--shard"))) stop("--shard would deal the healthy and the broken runs out differently. Give each job its own --contract or --scenario instead");
 const wanted = requestArg === null ? { key: null, mode: "" } : parseRequest(requestArg);
 if (!wanted) stop(`--request needs a method and a path, like "POST /api/orders" (got "${requestArg}")`);
 if (contractPath !== null && requestArg !== null) stop("the contract already names the request of every scenario, so leave --request out");
 if (contractPath === null && onlyCheck) stop("--check reads a contract, so it needs --contract <file or folder>");
+if (contractPath === null && picked.length > 0) stop("--scenario picks from a contract, so it needs --contract <file or folder>");
 
 /** Every scenario in the contract, or in all the contracts of a folder, once they are complete. */
 function readContracts(path) {
@@ -96,6 +111,8 @@ if (onlyCheck) {
   for (const { file, line, title, fields } of scenarios) console.log(`${file}:${line}  ${title}\n  ${fields.Request}`);
   process.exit(0);
 }
+/** The ones to judge. The others still say which test belongs to which. */
+const asked = picked.length === 0 ? scenarios : picked.map((title) => scenarioOf(title, scenarios) ?? stop(`the contract has no scenario "${title}"`));
 
 /** The project's own Playwright: the kit ships none, and a second copy cannot run its tests. */
 function findPlaywright() {
@@ -134,8 +151,9 @@ async function playwright(options, plan = null) {
   rmSync(files.out, { force: true });
   running = spawn(
     process.execPath,
-    // The project's reporters stay out of it: a deliberately broken run must not be published.
-    [cli, "test", ...args, ...options, "--retries=0", "--max-failures=0", `--reporter=${PROBE}`, `--output=${join(work, "results")}`],
+    // The project's reporters stay out of it: a deliberately broken run must not be published. Nor is
+    // there anyone to look at a trace, and recording one makes every run slower.
+    [cli, "test", ...args, ...options, "--retries=0", "--max-failures=0", "--trace=off", `--reporter=${PROBE}`, `--output=${join(work, "results")}`],
     {
       stdio: ["ignore", "pipe", "pipe"],
       // Listing only loads files. Old Playwrights never get past that on a Node that came later.
@@ -167,6 +185,14 @@ function byTest(rows) {
   return tests;
 }
 
+/**
+ * Selects these tests and no others. It replaces a --grep of your own, which has had its say by then.
+ * A describe may carry tags, and Playwright puts those between the titles.
+ * @param {string[]} ids
+ */
+const only = (ids) =>
+  `--grep=${[...new Set(ids.map((id) => JSON.parse(id).slice(2).map((title) => title.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&").replace(/\s+/g, "\\s+")).join("\\s.*?")))].map((titles) => `\\s${titles}(\\s@\\S+)*$`).join("|")}`;
+
 const notTestHost = (...names) =>
   stop(`the tests open or save to ${names.join(" and ")}, and every run would save real records there. If that is a test environment, never a live one, say so with ${names.map((name) => `--test-host ${name}`).join(" ")}`);
 
@@ -184,8 +210,9 @@ if (!args.some((a) => a.startsWith("--project")) && tests.some((t) => t.project 
   console.error(`verify-flow: judging in ${main} only, which has every test. Name another with --project.`);
 }
 
-const covered = new Set(scenarios && tests.map(({ title }) => scenarioOf(title, scenarios)));
-covered.delete(null);
+const isAsked = ({ title }) => scenarios === null || asked.includes(scenarioOf(title, scenarios));
+const chosen = tests.filter(isAsked);
+const covered = new Set(scenarios && chosen.map(({ title }) => scenarioOf(title, scenarios)));
 /** @type {Map<string, any[]>} */
 let healthy = new Map();
 /** @type {Map<string, any>} */
@@ -199,17 +226,15 @@ function wantedBy(row) {
 }
 
 if (scenarios === null || covered.size > 0) {
-  const only = [...covered].map(({ title }) => title.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&").replace(/\s+/g, "\\s+"));
-  if (scenarios) args.unshift(`--grep=${only.join("|")}`); // first, so that a --grep of your own wins
-
-  console.error(`verify-flow: ${repeat} healthy runs per test…`);
-  const { rows, unrun, errors, snapshots, blocked } = await playwright([`--repeat-each=${repeat}`]);
+  const before = Math.max(2, repeat - 1); // the last one comes later, among the broken ones
+  console.error(`verify-flow: ${before} healthy runs of ${new Set(chosen.map(({ id }) => id)).size} test(s)…`);
+  const { rows, unrun, errors, snapshots, blocked } = await playwright([`--repeat-each=${before}`, ...(scenarios ? [only(chosen.map(({ id }) => id))] : [])]);
   if (blocked.length > 0) notTestHost(...blocked);
   const setup = rows.find((r) => /browserType\.|CONNECTION_REFUSED|ECONNREFUSED|NAME_NOT_RESOLVED/.test(r.error));
   if (setup) stop(`the browser or the app is not up, so no test can be judged. ${setup.error}`);
   if (rows.length === 0 || unrun > 0) stop(`${unrun} run(s) never started, so this proves nothing. ${errors.join("\n") || "Something ended the run early."}`);
   if (/^(all|changed)$/.test(snapshots)) stop("this run updates snapshots, and the next step would save pictures of a broken app. Leave --update-snapshots out.");
-  healthy = byTest(rows);
+  healthy = byTest(rows.filter(isAsked));
 
   /** @type {Record<string, any[]>} */
   const plan = {};
@@ -231,8 +256,10 @@ if (scenarios === null || covered.size > 0) {
   }
 
   if (Object.keys(plan).length > 0) {
-    console.error(`verify-flow: breaking the app under ${Object.keys(plan).length} test(s)…`);
-    const { rows } = await playwright([`--repeat-each=${Math.max(...Object.values(plan).map((faults) => faults.length))}`], plan);
+    // A test is broken once per fault. Every repeat after that finds nothing in the plan, and so a healthy app.
+    const repeats = Math.max(...Object.values(plan).map((faults) => faults.length)) + 1;
+    console.error(`verify-flow: breaking the app under ${Object.keys(plan).length} test(s), ${repeats} runs of each…`);
+    const { rows } = await playwright([`--repeat-each=${repeats}`, only(Object.keys(plan))], plan);
     sabotaged = byTest(rows);
     for (const id of Object.keys(plan)) {
       const { request } = verdicts.get(id);
@@ -243,7 +270,7 @@ if (scenarios === null || covered.size > 0) {
 
 // A test that has to fail proves something about its own check, never what a scenario promises.
 const kept = new Set([...healthy.values()].filter(([row]) => !row.mustFail).map(([row]) => scenarios && scenarioOf(row.title, scenarios)));
-const missing = (scenarios ?? [])
+const missing = (asked ?? [])
   .filter((scenario) => !kept.has(scenario))
   .map((scenario) => ({
     file: scenario.file, line: scenario.line, title: scenario.title, project: "", verdict: "missing",
