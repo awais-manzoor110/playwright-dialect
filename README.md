@@ -393,10 +393,11 @@ cd ~/work/your-app
 node ~/.playwright-dialect/checks/verify-flow.js tests/checkout.spec.ts --project=chromium
 ```
 
-1. **Healthy app.** The test runs five times with retries off, side by side with its own copies,
-   and has to pass every time.
+1. **Healthy app.** The test runs twice with retries off, and has to pass both times. With more than one worker
+   it runs side by side with its own copies.
 2. **Broken app.** The request that matters is broken, in every way that fits it, and the test has to
-   go red each time:
+   go red each time. One more healthy run goes in among these. If the test fails there too, it did not go red because of the
+   broken request, so it is rejected:
 
    | The request | How it is broken | What stays green, and is rejected |
    |---|---|---|
@@ -412,7 +413,7 @@ node ~/.playwright-dialect/checks/verify-flow.js tests/checkout.spec.ts --projec
 | `missing` | the contract has a scenario that no test covers | 1 |
 | `unproven` | there was nothing to break, or no way to break it, so someone has to read it | 2 |
 
-**It writes real records.** Every test runs seven times or more, so the verifier only trusts this machine.
+**It writes real records.** Every test with a save runs five times or more, so the verifier only trusts this machine.
 If a test opens another address, or the page saves to one, it is cut off before anything is sent and the run
 stops, until you say with `--test-host` that it is a test environment. Never do that for a live one. A
 request the test mocks is never sent for real, and trackers such as Sentry get nothing. The same
@@ -428,12 +429,18 @@ is wrong:
 |---|---|
 | `--contract <file or folder>` | take the tests and their requests from a [flow contract](#the-contract) |
 | `--request "POST /api/orders"` | break this request; for GraphQL, `"POST /graphql PlaceOrder"`. `(once)`, `(refused)` and `(read-only)` can follow, as in a contract |
+| `--scenario "<title>"` | only this scenario of the contract, such as one whose test you changed; repeat it for more |
 | `--test-host <host>` | this host is a test environment |
-| `--repeat <n>` | healthy runs per test, 5 by default |
+| `--repeat <n>` | healthy runs per test, 3 by default. More of them find more tests that fail now and then |
 | `--json` | machine-readable |
 
 Anything else goes to `playwright test`. When one Chromium project has all the tests, only that one is
 used, because three browsers prove no more than one. Name others with `--project`.
+
+**How long it takes** is the number of runs times the length of your test: five for a save, six for one marked `(once)`, two when there is nothing
+to break. How many run at once is up to your `playwright.config`. Tests that share an account or a record have to run one by
+one, so the kit never raises that number itself. Where each test has its own data, as is often so in CI, add `--workers=4`. To
+divide the work over CI jobs, give each its own `--contract` or `--scenario`; `--shard` does not work here.
 
 What it cannot show:
 
@@ -447,7 +454,10 @@ What it cannot show:
   the test goes red either way. It is accepted with a note to check the record as well.
 - **Pages the server writes.** They can be made to fail, not to show wrong contents. That also goes for a
   double save that the app refuses: it can only be shown twice in a list the page fetches.
-- **Serial tests.** Breaking the first one skips the rest, which come out `unproven`.
+- **Tests that need another one to run first.** Only tests with something to break run in the second step, so such a test fails
+  there with or without a broken app, and is rejected. In a serial group, breaking the first one skips the rest, which come out `unproven`.
+- **Which save it was, in an app that saves by itself.** When the number of saves differs per run, all of them are broken from
+  the earliest that can be the last. The report says so, and a test that stays green comes out `unproven`.
 - **Some uploads.** If the page moves on before the reply can be read, the test comes out `unproven`.
 - **Every browser equally.** Chromium proves the most: WebKit does not let every reply be copied, and
   Firefox is untested.
