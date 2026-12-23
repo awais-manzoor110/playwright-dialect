@@ -1,7 +1,8 @@
 # Choosing the test attribute
 
 One attribute per codebase, never two. Decide once, record it in the project's conventions
-file, and use it everywhere.
+file, and use it everywhere. A suite that locates by role and label needs one as well, only less
+often: where neither is unique.
 
 ## Decision order
 
