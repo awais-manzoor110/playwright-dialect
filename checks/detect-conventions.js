@@ -12,23 +12,18 @@
 // so hand-written facts (run commands, gotchas) survive regeneration.
 //
 // No npm dependencies on purpose: point it at any project and run it with plain node. The one
-// thing it does not re-implement is spec discovery — lib/spec-pattern.js owns that, so the
-// detector, the checker and the pre-write hook can never disagree about what a test file is.
+// thing it does not re-implement is what counts as a spec or a page object — lib/spec-pattern.js and
+// classify() in lib/rules.js own that, so the detector, the checker and the hook can never disagree.
 // It is a pattern-matcher, not a parser — it reports counts so a reader can judge confidence.
 
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve, sep } from "node:path";
+import { classify, PAGE_OBJECT_PATH } from "./lib/rules.js";
 import { specMatcher } from "./lib/spec-pattern.js";
+import { withoutComments } from "./lib/tokenize.js";
+import { leadsOutside, walk } from "./lib/walk.js";
 
-const SKIP_DIRS = new Set([
-  "node_modules", ".git", "dist", "build", "out", "coverage", ".next", ".nuxt", ".svelte-kit",
-  "playwright-report", "test-results", ".turbo", ".cache", "vendor", "__snapshots__",
-]);
-const TEST_FILE = /\.(spec|test)\.(js|mjs|cjs|jsx|ts|mts|cts|tsx)$/;
-const CODE_FILE = /\.(js|mjs|cjs|jsx|ts|mts|cts|tsx)$/;
 const TS_EXTENSION = /^\.(ts|tsx|mts|cts)$/;
-const PO_PATH = /(^|[\\/])(pages?|page-?objects?|pom|screens?|components?)([\\/]|$)/i;
-const PO_CONTENT = /\bclass\s+\w*(Page|Section|Component|Screen)\b|\bextends\s+Base\w*/;
 const NOT_A_METHOD = new Set([
   "if", "for", "while", "switch", "catch", "return", "constructor", "function", "typeof",
   "await", "else", "do", "throw", "new", "super", "get", "set", "import", "require",
@@ -67,6 +62,13 @@ if (languageArg !== undefined && !["ts", "js", "auto"].includes(languageArg)) {
   process.exit(2);
 }
 
+// The generator and the installer read the project through here, so none of the three can answer a
+// mistyped path by creating it.
+if (!existsSync(root)) {
+  console.error(`detect-conventions: no such folder: ${root}`);
+  process.exit(2);
+}
+
 // Anchored on the marker, not the whole comment: the human-readable half of that line is
 // prose and must be free to change without silently dropping the pin.
 const LANGUAGE_PIN = /<!--\s*playwright-dialect:language=(ts|js)\b/;
@@ -89,25 +91,8 @@ function resolveLanguagePin() {
 }
 const pinnedLanguage = resolveLanguagePin();
 
-/** @param {string} dir @param {string[]} acc */
-function walk(dir, acc = []) {
-  let entries;
-  try {
-    entries = readdirSync(dir, { withFileTypes: true });
-  } catch {
-    return acc;
-  }
-  for (const entry of entries) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      if (SKIP_DIRS.has(entry.name) || (entry.name.startsWith(".") && entry.name !== ".claude")) continue;
-      walk(full, acc);
-    } else if (CODE_FILE.test(entry.name)) {
-      acc.push(full);
-    }
-  }
-  return acc;
-}
+/** What Playwright hands to every test; anything else a test asks for is the project's own fixture. */
+const BUILT_IN_FIXTURES = new Set(["page", "context", "browser", "browserName", "request", "playwright", "baseURL", "isMobile"]);
 
 /** @template T @param {Map<T, number>} map @param {T} key @param {number} [n] */
 function tally(map, key, n = 1) {
@@ -191,16 +176,20 @@ function readPlaywrightConfig() {
   const names = ["ts", "mts", "cts", "js", "mjs", "cjs"].map((ext) => join(root, `playwright.config.${ext}`));
   const found = names.find((candidate) => existsSync(candidate));
   if (!found) return { file: null, source: null };
-  const text = readFileSync(found, "utf8");
+  // The config that `npm init playwright` writes has half its options commented out.
+  const text = withoutComments(readFileSync(found, "utf8"));
   const pick = (key) => text.match(new RegExp(`${key}\\s*:\\s*["'\`]([^"'\`]+)`))?.[1];
   return {
     file: relative(root, found) || found,
     source: text,
     testIdAttribute: pick("testIdAttribute"),
     testDir: pick("testDir"),
+    // One for the whole config, or one per project; written from the root, however the config spells it.
+    testDirs: [...text.matchAll(/\btestDir\s*:\s*["'`]([^"'`$]+)["'`]/g)].map((m) => relative(root, resolve(root, m[1])).split(sep).join("/") || "."),
     testMatch: pick("testMatch"),
     projects: [...text.matchAll(/name\s*:\s*["'`]([^"'`]+)/g)].map((m) => m[1]).slice(0, 8),
     hasBaseURL: /baseURL\s*:/.test(text),
+    hasWebServer: /\bwebServer\s*[:,]/.test(text),
     storageState: pick("storageState"),
     hasSetupProject: /\bdependencies\s*:/.test(text) || /testMatch\s*:\s*[^,]*setup/.test(text),
     fullyParallel: /fullyParallel\s*:\s*true/.test(text) ? "true" : /fullyParallel\s*:\s*false/.test(text) ? "false" : null,
@@ -216,22 +205,12 @@ const files = walk(root);
 const declared = specMatcher(config.source);
 const relPath = (f) => relative(root, f).split(sep).join("/");
 
-function isPageObject(f) {
-  if (TEST_FILE.test(f)) return false;
-  const rel = relative(root, f);
-  if (PO_PATH.test(dirname(rel))) return true;
-  try {
-    return PO_CONTENT.test(readFileSync(f, "utf8"));
-  } catch {
-    return false;
-  }
-}
-
-// A file is a spec if it carries the default `.spec.`/`.test.` infix, or if the project's own
-// testMatch claims it — and, for that second case, is not already a page object, so a wide
-// pattern such as `**/*.ts` cannot swallow the page objects it also matches.
-const pageObjectFiles = files.filter(isPageObject);
-const specFiles = files.filter((f) => TEST_FILE.test(f) || (declared.isSpec(relPath(f)) && !isPageObject(f)));
+// The checker's own definition: the default `.spec.`/`.test.` infix or the project's testMatch, minus
+// other runners' tests; and page objects, minus the app's own pages and components.
+const kinds = new Map(files.map((f) => [f, classify(relPath(f), readFileSync(f, "utf8"), declared.isSpec)]));
+const pageObjectFiles = files.filter((f) => kinds.get(f) === "page-object");
+const specFiles = files.filter((f) => kinds.get(f) === "spec");
+const pageObjectClasses = new Set(pageObjectFiles.flatMap((f) => [...readFileSync(f, "utf8").matchAll(/\bclass\s+(\w+)/g)].map((m) => m[1])));
 
 /** Auth, data and isolation live in support files that are neither specs nor page objects. */
 function scanSupportFiles(allFiles, stats) {
@@ -278,6 +257,9 @@ const stats = {
   specDirs: new Map(),
   specImports: new Map(),
   testImportSources: new Map(),
+  testEntries: new Map(),
+  pageObjectsBy: new Map(),
+  poExports: new Map(),
   fixtures: new Map(),
   useKeys: new Map(),
   hooks: new Map(),
@@ -303,6 +285,25 @@ const stats = {
 
 scanSupportFiles(files, stats);
 
+/** How a line finds its elements. Specs count too: a suite without page objects has a style as well. */
+function scanLocators(code) {
+  for (const how of ["TestId", "Role", "Label", "Placeholder", "Text", "AltText", "Title"]) {
+    if (new RegExp(`getBy${how}\\s*\\(`).test(code)) tally(stats.locatorStyles, `getBy${how}()`);
+  }
+  if (/locator\(\s*[`'"]#/.test(code)) tally(stats.locatorStyles, 'locator("#id")');
+  if (/locator\(\s*[`'"]\[[a-z][\w-]*\s*[\^$*|~]?=(?!=)/i.test(code)) tally(stats.locatorStyles, 'locator("[attr=…]")');
+  if (/\[[\w-]*\^=/.test(code)) tally(stats.locatorStyles, 'prefix match ("[attr^=…]") — positional-capable');
+  if (/\.nth\s*\(/.test(code)) tally(stats.locatorStyles, ".nth() (positional)");
+  if (/locator\(\s*[`'"]\s*\/\/|xpath=/.test(code)) tally(stats.locatorStyles, "xpath (!)");
+  for (const [, attr] of code.matchAll(/\[([a-z][\w-]*)\s*[\^$*|~]?=(?!=)/gi)) {
+    if (!/^(type|href|src|role|class|style|value|name|placeholder|title|alt|for|aria-\w+)$/i.test(attr)) tally(stats.testAttributes, attr);
+  }
+  if (/getByTestId/.test(code)) tally(stats.testAttributes, `${testIdAttr} (via getByTestId)`);
+  if (/locator\(\s*[`'"]#/.test(code)) tally(stats.testAttributes, "id");
+}
+
+/** Per spec, every `first.second.method()` in it. @type {[string, string][][]} */
+const memberCalls = [];
 for (const file of specFiles) {
   const rel = relative(root, file);
   const text = readFileSync(file, "utf8");
@@ -313,7 +314,7 @@ for (const file of specFiles) {
   if (extension) tally(stats.specExtensions, extension[1].toLowerCase());
   const infix = name.match(/\.([a-z0-9]+)\.[cm]?[jt]sx?$/i);
   if (infix) tally(stats.specInfixes, `.${infix[1].toLowerCase()}.`);
-  tally(stats.specDirs, dirname(rel).split(sep).slice(0, 3).join("/") || ".");
+  tally(stats.specDirs, dirname(rel).split(sep).join("/"));
 
   for (const [, named, mod] of text.matchAll(/import\s+(?:([^;]*?)\s+from\s+)?["']([^"']+)["']/g)) {
     tally(stats.specImports, mod);
@@ -321,18 +322,33 @@ for (const file of specFiles) {
       const symbols = named.replace(/[{}]/g, " ").split(",").map((sym) => sym.trim().split(/\s+as\s+/)[0].trim());
       // Whichever module exports `test` is the suite's entry point — several other modules are
       // imported far more often, so a raw frequency count picks the wrong one.
-      if (symbols.includes("test")) tally(stats.testImportSources, mod);
+      if (symbols.includes("test")) {
+        tally(stats.testImportSources, mod);
+        // The same file is `../fixtures` to one spec and `../../fixtures` to another.
+        if (mod.startsWith(".")) tally(stats.testEntries, join(dirname(rel), mod).split(sep).join("/"));
+      }
       for (const clean of symbols) {
         if (clean && clean !== "*" && clean !== "test") tally(stats.specImports, `${mod} → ${clean}`, 0);
       }
     }
   }
-  for (const [, params] of text.matchAll(/async\s*\(\s*\{([^}]*)\}/g)) {
+  let injected = false;
+  // Hooks take their callback first and tests after a title. Any other function, such as
+  // page.evaluate(async ({ rows }) => …) or a helper, destructures an argument of its own.
+  for (const [, callee, params] of text.matchAll(/(?:([\w$]+\s*\(|=)\s*)?\basync\s*\(\s*\{([^}]*)\}/g)) {
+    if (callee && !/^(?:before|after)(?:Each|All)\b/.test(callee)) continue;
     for (const raw of params.split(",")) {
       const fixture = raw.trim().split(/[:=]/)[0].trim();
-      if (fixture) tally(stats.fixtures, fixture);
+      if (!/^[\w$]+$/.test(fixture)) continue;
+      tally(stats.fixtures, fixture);
+      if (!BUILT_IN_FIXTURES.has(fixture)) injected = true;
     }
   }
+  memberCalls.push([...text.matchAll(/(?<![\w.$])([\w$]+)\.([\w$]+)\.[\w$]+\s*\(/g)].map((m) => [m[1], m[2]]));
+  // A spec that builds its page objects from a signed-in page fixture still builds them itself.
+  const constructs = [...text.matchAll(/\bnew\s+(\w+)\s*\(/g)].some((m) => pageObjectClasses.has(m[1]) || m[1].endsWith("Page"));
+  if (constructs) tally(stats.pageObjectsBy, "constructor");
+  else if (injected) tally(stats.pageObjectsBy, "fixture");
   for (const [, body] of text.matchAll(/test\.use\(\s*\{([\s\S]*?)\}\s*\)/g)) {
     for (const [, key] of body.matchAll(/(?:^|[\s,{])([A-Za-z_$][\w$]*)\s*:/g)) tally(stats.useKeys, key);
   }
@@ -361,17 +377,20 @@ for (const file of specFiles) {
     if (/xpath=|locator\(\s*["'`]\s*\/\//.test(code)) tally(stats.smells, "xpath locator");
     if (/\bpage\.(locator|click|fill|goto|getBy\w+)\s*\(/.test(code)) tally(stats.smells, "direct page.* in a spec");
     if (/(?<![\w.])expect\s*\(/.test(code)) tally(stats.smells, "inline expect() in a spec");
+    scanLocators(code);
   });
 }
 
 for (const file of pageObjectFiles) {
   const rel = relative(root, file);
   const text = readFileSync(file, "utf8");
-  tally(stats.poDirs, dirname(rel).split(sep).slice(0, 3).join("/") || ".");
+  tally(stats.poDirs, dirname(rel).split(sep).join("/"));
   for (const [, cls] of text.matchAll(/\bclass\s+(\w+)/g)) {
     const suffix = cls.match(/(Page|Section|Component|Screen|Panel|Modal|View)$/);
     tally(stats.poClassSuffixes, suffix ? suffix[1] : "<no suffix>");
   }
+  if (/\bexport\s+default\b/.test(text)) tally(stats.poExports, "default");
+  else if (/\bexport\s+(?:abstract\s+)?class\b|\bexport\s*\{/.test(text)) tally(stats.poExports, "named");
   for (const [, , mod] of text.matchAll(/import\s+(?:([^;]*?)\s+from\s+)?["']([^"']+)["']/g)) tally(stats.poImports, mod);
   for (const [, named] of text.matchAll(/import\s+\{([^}]*)\}\s+from/g)) {
     for (const sym of named.split(",")) {
@@ -379,7 +398,8 @@ for (const file of pageObjectFiles) {
       if (/expect|visib|timeout|screenshot|assert|wait|helper/i.test(clean)) tally(stats.poImports, `helper: ${clean}`);
     }
   }
-  if (/this\.parent\s*=/.test(text)) tally(stats.composition, "section holds `parent` back-reference");
+  // Whatever it is called: a class that takes its page from the object it was given.
+  if (/constructor\s*\(\s*(?:\w+\s+)*(\w+)[^)]*\)\s*\{[^}]*this\.page\s*=\s*\1\.page\b/.test(text)) tally(stats.composition, "section holds the screen it belongs to");
   if (/constructor\s*\(\s*(?:(?:public|private|protected|readonly)\s+)*page\b/.test(text)) tally(stats.composition, "constructor(page)");
   if (/\bextends\s+\w+/.test(text)) tally(stats.composition, "extends a base page class");
   if (/\bget\s+[\w$]+\s*\(\s*\)\s*[:{]/.test(text)) tally(stats.composition, "locators exposed as getters");
@@ -393,29 +413,13 @@ for (const file of pageObjectFiles) {
       const prefix = KNOWN_PREFIXES.find((p) => m[1].startsWith(p));
       tally(stats.methodPrefixes, prefix ?? `other: ${m[1].match(/^[a-z]+/)?.[0] ?? m[1]}`);
       // Two shapes only: a trailing `_segment` (`submitOrder_ui`) and a lone trailing capital
-      // (`submitOrderP`). A trailing camelCase *word* is deliberately not a candidate — almost
-      // every method name ends in one, so `clickSaveButton` and `clickCancelButton` would
+      // (`submitOrderX`). A trailing camelCase *word* is deliberately not a candidate — almost
+      // every method name ends in one, so `clickBasketButton` and `clickVoucherButton` would
       // report `Button` as a house suffix at 100% confidence.
       const suffix = m[1].match(/[a-z0-9](_[a-z0-9]+)$/i) ?? m[1].match(/[a-z0-9]([A-Z])$/);
       if (suffix) tally(stats.methodSuffixes, suffix[1]);
     }
-    if (/getByTestId\s*\(/.test(code)) tally(stats.locatorStyles, "getByTestId()");
-    if (/getByRole\s*\(/.test(code)) tally(stats.locatorStyles, "getByRole()");
-    if (/getByLabel\s*\(/.test(code)) tally(stats.locatorStyles, "getByLabel()");
-    if (/getByPlaceholder\s*\(/.test(code)) tally(stats.locatorStyles, "getByPlaceholder()");
-    if (/getByText\s*\(/.test(code)) tally(stats.locatorStyles, "getByText()");
-    if (/locator\(\s*[`'"]#/.test(code)) tally(stats.locatorStyles, 'locator("#id")');
-    if (/locator\(\s*[`'"]\[[a-z][\w-]*\s*[\^$*|~]?=(?!=)/i.test(code)) tally(stats.locatorStyles, 'locator("[attr=…]")');
-    if (/\[[\w-]*\^=/.test(code)) tally(stats.locatorStyles, 'prefix match ("[attr^=…]") — positional-capable');
-    if (/\.nth\s*\(/.test(code)) tally(stats.locatorStyles, ".nth() (positional, inside a page object)");
-    if (/locator\(\s*[`'"]\s*\/\/|xpath=/.test(code)) tally(stats.locatorStyles, "xpath (!)");
-    for (const [, attr] of code.matchAll(/\[([a-z][\w-]*)\s*[\^$*|~]?=(?!=)/gi)) {
-      if (!/^(type|href|src|role|class|style|value|name|placeholder|title|alt|for|aria-\w+)$/i.test(attr)) {
-        tally(stats.testAttributes, attr);
-      }
-    }
-    if (/getByTestId/.test(code)) tally(stats.testAttributes, `${testIdAttr} (via getByTestId)`);
-    if (/locator\(\s*[`'"]#/.test(code)) tally(stats.testAttributes, "id");
+    scanLocators(code);
     const interp = code.match(/[`'"]#?[\w-]*\$\{\s*([\w.]+)\s*\}/);
     if (interp) tally(stats.keyedIds, /^(index|idx|i)$/.test(interp[1]) ? "positional (index/i/idx) (!)" : "data key");
     if (/waitForTimeout\s*\(/.test(code)) tally(stats.smells, "hard wait in a page object");
@@ -424,6 +428,51 @@ for (const file of pageObjectFiles) {
 }
 
 const totalMethods = stats.methodNames.length;
+const ownFixtures = new Map([...stats.fixtures].filter(([name]) => !BUILT_IN_FIXTURES.has(name)));
+
+/** The file that extends `test`: of several, the one that mentions most of the fixtures the specs use. */
+function findFixtureFile() {
+  const names = [...ownFixtures.keys()];
+  const candidates = files.filter((f) => kinds.get(f) === null).flatMap((f) => {
+    const text = withoutComments(readFileSync(f, "utf8"));
+    if (!/playwright/i.test(text) || !/\bexport\b/.test(text) || !/(?<!expect)\.extend\s*[<(]/i.test(text)) return [];
+    return [{ path: relPath(f), score: names.filter((name) => new RegExp(`\\b${name.replace(/\$/g, "\\$")}\\b`).test(text)).length }];
+  });
+  return candidates.sort((a, b) => b.score - a.score || a.path.length - b.path.length)[0]?.path ?? null;
+}
+
+/**
+ * A fixture that holds the page objects, as in `ui.ordersPage.open()`, when that is how most specs reach
+ * them. Its members are registered in the fixture file; the sections of a page object are not.
+ * @param {string | null} fixtureFile
+ */
+function findHolder(fixtureFile) {
+  if (!fixtureFile) return null;
+  const registered = new Set([...withoutComments(readFileSync(join(root, fixtureFile), "utf8")).matchAll(/([\w$]+)\s*:/g)].map((m) => m[1]));
+  const holders = new Map();
+  for (const calls of memberCalls) {
+    for (const name of new Set(calls.filter(([first, second]) => ownFixtures.has(first) && registered.has(second)).map(([first]) => first))) tally(holders, name);
+  }
+  const [name, count] = top(holders, 1)[0] ?? [];
+  return name && count > (stats.pageObjectsBy.get("fixture") ?? 0) / 2 ? name : null;
+}
+
+/** The deepest folder that holds at least four in five of the files, or else the fullest one. @param {Map<string, number>} dirs */
+function home(dirs) {
+  const total = [...dirs.values()].reduce((sum, n) => sum + n, 0);
+  const shares = new Map();
+  for (const [dir, n] of dirs) dir.split("/").forEach((_, i, parts) => tally(shares, parts.slice(0, i + 1).join("/"), n));
+  const shared = [...shares].filter(([, n]) => n >= total * 0.8).sort((a, b) => b[0].length - a[0].length);
+  return shared[0]?.[0] ?? top(dirs, 1)[0]?.[0] ?? null;
+}
+
+const isUnder = (dir, folder) => folder === "." || dir === folder || dir.startsWith(`${folder}/`);
+
+/** Of the folders the config names, the one with most of the specs, and of equals the deepest. */
+function declaredSpecDir() {
+  const specsIn = (folder) => [...stats.specDirs].reduce((sum, [dir, n]) => (isUnder(dir, folder) ? sum + n : sum), 0);
+  return (config.testDirs ?? []).map((dir) => ({ dir, specs: specsIn(dir) })).sort((a, b) => b.specs - a.specs || b.dir.length - a.dir.length)[0]?.dir ?? null;
+}
 
 /** kebab-case / camelCase / dotted (`app.page.ts`) — copied from whatever the project does. */
 function nameStyle(paths) {
@@ -445,32 +494,41 @@ function decide() {
   // .mts; only a pin that contradicts the suite falls back to the plain extension.
   const ext = language === detectedLanguage ? detectedExtension : language === "ts" ? ".ts" : ".js";
   const attributeRow = pickTop(stats.testAttributes);
+  const fixtureFile = findFixtureFile();
+  // A folder that is named for page objects outranks a stray class in the app's own source.
+  const namedPoDirs = new Map([...stats.poDirs].filter(([dir]) => PAGE_OBJECT_PATH.test(dir) && !/(^|\/)components?(\/|$)/i.test(dir)));
+  const pageObjectDir = home(namedPoDirs.size ? namedPoDirs : stats.poDirs) ?? "pages";
+  const total = (map, pattern) => [...map].reduce((sum, [key, n]) => (pattern.test(key) ? sum + n : sum), 0);
   return {
     language,
     languageDetected: detectedLanguage,
     languagePinned: pinnedLanguage !== null,
     specExtension: ext,
     specInfix: (pickTop(stats.specInfixes) ?? ".spec.").replace(/^\.|\.$/g, ""),
-    specDir: config.testDir?.replace(/^\.\//, "") ?? pickTop(stats.specDirs) ?? "tests",
-    pageObjectDir: pickTop(stats.poDirs) ?? "pages",
+    specDir: declaredSpecDir() ?? home(stats.specDirs) ?? "tests",
+    pageObjectDir,
+    // One folder per area, such as `pages/cart`: which one a new page object belongs in is not ours to say.
+    pageObjectAreas: [...new Set(top(stats.poDirs, 50).filter(([dir]) => dir !== pageObjectDir && isUnder(dir, pageObjectDir)).map(([dir]) => (pageObjectDir === "." ? dir : dir.slice(pageObjectDir.length + 1)).split("/")[0]))].slice(0, 6),
     pageObjectClassSuffix: (pickTop(stats.poClassSuffixes) ?? "Page").replace("<no suffix>", ""),
     methodSuffix: usesSuffix ? suffixCandidate[0] : "",
+    // Role and label, or an attribute: whichever the suite reaches for more often.
+    locateBy: total(stats.locatorStyles, /^getBy(?!TestId)/) > total(stats.testAttributes, /./) ? "role" : "attribute",
     attribute: config.testIdAttribute ?? (attributeRow ? attributeRow.replace(/ \(via.*/, "") : "id"),
-    attributeFromConfig: Boolean(config.testIdAttribute),
+    attributeFrom: config.testIdAttribute ? "config" : attributeRow ? "suite" : "default",
     importFrom: pickTop(stats.testImportSources) ?? "@playwright/test",
     // A relative import is relative to the spec it was found in, which is not where a new spec
     // will live. Record it as a project-root-relative path so a generator can re-anchor it.
-    importFromRoot: (() => {
-      const raw = pickTop(stats.testImportSources) ?? "@playwright/test";
-      if (!raw.startsWith(".")) return null;
-      const seenIn = pickTop(stats.specDirs) ?? ".";
-      return join(seenIn, raw).split(sep).join("/");
-    })(),
-    fixtures: top(stats.fixtures, 4).map(([name]) => name),
+    importFromRoot: pickTop(stats.testImportSources)?.startsWith(".") ? pickTop(stats.testEntries) : null,
+    // With nothing to go by, a fixture: a spec then never has to know how a page object is built.
+    pageObjectsBy: (stats.pageObjectsBy.get("constructor") ?? 0) > (stats.pageObjectsBy.get("fixture") ?? 0) ? "constructor" : "fixture",
+    pageObjectExport: pickTop(stats.poExports) ?? "default",
+    fixtureFile,
+    pageObjectHolder: findHolder(fixtureFile),
+    fixtures: top(ownFixtures, 4).map(([name]) => name),
     tag: top(stats.tags, 1)[0]?.[0] ?? null,
     tagStyle: pickTop(stats.tagStyle) ?? null,
     testIdPattern: pickTop(stats.testIdSamples) ?? null,
-    sectionComposition: [...stats.composition.keys()].some((k) => k.includes("parent")),
+    sectionComposition: [...stats.composition.keys()].some((k) => k.startsWith("section holds")),
     pageObjectFileStyle: nameStyle(pageObjectFiles),
     specFileStyle: nameStyle(specFiles),
     projectWideHooks: top(stats.hookCalls, 4)
@@ -498,6 +556,23 @@ const suffixVerdict = suffixTop && suffixRatio >= 0.35
     ? "_no page-object methods found — nothing to match._"
     : `**no** — ${suffixTop ? `the most common trailing \`${suffixTop[0]}\` covers only ${Math.round(suffixRatio * 100)}%` : "no repeated suffix"}. Do not invent one.`;
 
+const attributeAnswer = {
+  config: `\`${decisions.attribute}\` (from config)`,
+  suite: `\`${decisions.attribute}\` (most used)`,
+  default: `_nothing to go by, so the kit's default: \`${decisions.attribute}\`. See \`<kit>/adapters/test-attribute.md\`_`,
+}[decisions.attributeFrom];
+const roleStyles = top(new Map([...stats.locatorStyles].filter(([key]) => /^getBy(?!TestId)/.test(key))), 3);
+const locatorAnswer = decisions.locateBy === "attribute"
+  ? attributeAnswer
+  : `**role and label**, as the suite does: ${roleStyles.map(([how, n]) => `\`${how}\` (${n})`).join(", ")}${decisions.attributeFrom === "default" ? "" : `; ${attributeAnswer} where neither is unique`}`;
+
+const deliveryCounts = `${stats.pageObjectsBy.get("fixture") ?? 0} spec(s) take them as fixtures, ${stats.pageObjectsBy.get("constructor") ?? 0} construct them`;
+const deliveryAnswer = decisions.pageObjectsBy === "constructor"
+  ? `constructed in the spec, \`new <Thing>${decisions.pageObjectClassSuffix}(page)\` (${deliveryCounts})`
+  : stats.pageObjectsBy.size === 0
+    ? `**as fixtures**, never \`new\` in a spec (nothing to go by, so the kit's default)${decisions.fixtureFile ? `; register it in \`${decisions.fixtureFile}\`` : ""}`
+    : `**as fixtures**, ${decisions.pageObjectHolder ? `held by \`${decisions.pageObjectHolder}\`: \`${decisions.pageObjectHolder}.<thing>${decisions.pageObjectClassSuffix}\`, ` : ""}never \`new\` in a spec (${deliveryCounts}); register a new one ${decisions.fixtureFile ? `in \`${decisions.fixtureFile}\`` : "where the others are"}`;
+
 const hookRows = top(stats.hookCalls, 8).map(([k, v]) => {
   const share = specFiles.length ? Math.round((v / specFiles.length) * 100) : 0;
   const scope = share >= 60 ? "project-wide — include it" : share >= 20 ? "common — check the sibling spec" : "occasional — do NOT add by default";
@@ -506,7 +581,7 @@ const hookRows = top(stats.hookCalls, 8).map(([k, v]) => {
 
 const report = `# Playwright conventions — detected
 
-<!-- BEGIN GENERATED — regenerate with: node checks/detect-conventions.js
+<!-- BEGIN GENERATED — regenerate with: node <kit>/checks/detect-conventions.js .
      Everything below "END GENERATED" is hand-written and preserved across regenerations. -->
 ${pinComment}
 Scanned \`${root}\`: **${specFiles.length} spec file(s)**, **${pageObjectFiles.length} page-object file(s)**, ${totalMethods} page-object method(s).
@@ -518,11 +593,12 @@ Counts are evidence, not law — where a row says "none found", the skill's gene
 |---|---|
 | Language | **${languageLabel(decisions.language)}** (\`${decisions.specExtension}\`)${languageNote} |
 | New spec goes in | \`${decisions.specDir}\`, named \`*.${decisions.specInfix}${decisions.specExtension}\` |
-| New page object goes in | \`${decisions.pageObjectDir}\`, class named \`<Thing>${decisions.pageObjectClassSuffix}\` |
-| Locator attribute | \`${decisions.attribute}\`${decisions.attributeFromConfig ? " (from config)" : ""} |
+| New page object goes in | \`${decisions.pageObjectDir}\`${decisions.pageObjectAreas.length ? ` (by area, such as ${decisions.pageObjectAreas.map((area) => `\`${area}/\``).join(", ")})` : ""}, class named \`<Thing>${decisions.pageObjectClassSuffix}\`, ${decisions.pageObjectExport} export |
+| Page objects reach a spec | ${deliveryAnswer} |
+| Locate elements by | ${locatorAnswer} |
 | Method-name suffix | ${decisions.methodSuffix ? `append \`${decisions.methodSuffix}\`` : "none — do not invent one"} |
 | Spec imports \`test\` from | \`${decisions.importFrom}\` |
-| Fixtures to destructure | ${decisions.fixtures.length ? decisions.fixtures.map((f) => `\`${f}\``).join(", ") : "_none — construct page objects directly_"} |
+| The project's own fixtures | ${decisions.fixtures.length ? decisions.fixtures.map((f) => `\`${f}\``).join(", ") : "_none yet_"} |
 | Tag a new test | ${decisions.tag ? `\`${decisions.tag}\` style: ${decisions.tagStyle ?? "in the title"}` : "_no tags in this suite_"} |
 | Test title id | ${decisions.testIdPattern ? `follows \`${decisions.testIdPattern}\`` : "_no id convention_"} |
 | Hooks a new spec must carry | ${decisions.projectWideHooks.length ? decisions.projectWideHooks.map((h) => `\`${h}\``).join("; ") : "**none**"} |
@@ -574,7 +650,7 @@ ${hookRows.length ? `| Call | Frequency | Verdict |\n|---|---|---|\n${hookRows.j
 |---|---|
 | Locator styles in use | ${fmtTop(stats.locatorStyles, 6)} |
 | Test attribute | ${fmtTop(stats.testAttributes, 4)} |
-| Attribute to use for new elements | ${config.testIdAttribute ? `\`${config.testIdAttribute}\` (from config)` : top(stats.testAttributes, 1)[0] ? `\`${top(stats.testAttributes, 1)[0][0].replace(/ \(via.*/, "")}\` (most used)` : "_undecided — see adapters/test-attribute.md_"} |
+| Attribute to use where one is needed | ${attributeAnswer} |
 | Repeated-element keys | ${fmtTop(stats.keyedIds, 3)} |
 
 ## Auth, data, tagging & isolation
@@ -591,7 +667,7 @@ ${hookRows.length ? `| Call | Frequency | Verdict |\n|---|---|---|\n${hookRows.j
 | \`retries\` | ${config.retries ?? "_unset_"} |
 
 Parallel execution is what makes data strategy load-bearing: with \`fullyParallel: true\` any
-fixed record two tests both mutate is a race. See \`<kit>/skills/playwright-authoring/references/test-data.md\`.
+fixed record two tests both mutate is a race. See \`references/test-data.md\` in the skill.
 
 ## Existing smells (inherited debt — do not copy these forward)
 
@@ -610,13 +686,19 @@ ${top(stats.smells, 8).map(([k, v]) => `- ${k} — ${v} occurrence(s)`).join("\n
 `;
 
 if (flags.has("--json")) {
+  // Folders in full: the installer has CI check every one of them.
   const json = Object.fromEntries(
-    Object.entries(stats).map(([k, v]) => [k, v instanceof Map ? Object.fromEntries(top(v, 12)) : v.length]),
+    Object.entries(stats).map(([k, v]) => [k, v instanceof Map ? Object.fromEntries(top(v, k.endsWith("Dirs") ? Infinity : 12)) : v.length]),
   );
   console.log(JSON.stringify({ root, specFiles: specFiles.length, pageObjectFiles: pageObjectFiles.length, config, decisions, ...json }, null, 2));
 } else if (flags.has("--print")) {
   console.log(report);
 } else {
+  // A path given with --out is the user's own choice.
+  if (outArg === undefined && leadsOutside(root, outPath)) {
+    console.error(`detect-conventions: ${outPath} is a link that leads out of this repository, so nothing was written. Remove it if you did not make it.`);
+    process.exit(1);
+  }
   let finalReport = report;
   if (existsSync(outPath)) {
     const previous = readFileSync(outPath, "utf8");
