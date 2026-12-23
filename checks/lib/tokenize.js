@@ -15,7 +15,7 @@ const REGEX_PRECEDERS = new Set(["(", ",", "=", ":", "[", "!", "&", "|", "?", "{
 /**
  * @typedef {{ start: number, end: number, value: string, template: boolean }} Literal
  * @typedef {{ start: number, end: number, value: string }} Comment
- * @typedef {{ name: string, isPrivate: boolean, start: number, end: number, className: string | null }} MethodScope
+ * @typedef {{ name: string, isPrivate: boolean, isAsync: boolean, start: number, body: number, end: number, className: string | null }} MethodScope
  * @typedef {{ source: string, code: string, literals: Literal[], comments: Comment[], methods: MethodScope[], lineAt: (offset: number) => number, lineText: (line: number) => string }}
  */
 
@@ -137,11 +137,17 @@ function findMethods(code, comments) {
   const methodPattern =
     /(^|[\n;{}])([ \t]*)((?:(?:public|private|protected|static|readonly|override|abstract|declare)\s+)*)(?:(async)\s+)?(?:(get|set)\s+)?([#\w$]+)\s*(?:<[^>(]*>)?\s*\(/gm;
   for (let match = methodPattern.exec(code); match; match = methodPattern.exec(code)) {
-    const [, , , modifiers, , , rawName] = match;
+    const [, , , modifiers, isAsync, , rawName] = match;
     const name = rawName;
     if (RESERVED.has(name)) continue;
-    const parenIndex = match.index + match[0].length - 1;
-    const bodyOpen = code.indexOf("{", closeParen(code, parenIndex));
+    const signatureEnd = closeParen(code, match.index + match[0].length - 1);
+    let bodyOpen = code.indexOf("{", signatureEnd);
+    // `helper(x);` starts a line exactly as a method does, but no body follows it.
+    if (bodyOpen === -1 || /[;()}=]/.test(code.slice(signatureEnd, bodyOpen))) continue;
+    // A brace inside the return type, `Promise<{ id: string }>`, does not open the body either.
+    while (bodyOpen !== -1 && /^\s*[>\]|&,]/.test(code.slice(matchBrace(code, bodyOpen), matchBrace(code, bodyOpen) + 40))) {
+      bodyOpen = code.indexOf("{", matchBrace(code, bodyOpen));
+    }
     if (bodyOpen === -1) continue;
     const end = matchBrace(code, bodyOpen);
     const enclosing = classRanges.find((range) => bodyOpen > range.start && bodyOpen < range.end);
@@ -158,7 +164,9 @@ function findMethods(code, comments) {
         name.startsWith("_") ||
         /\b(private|protected)\b/.test(modifiers) ||
         /@private|@internal/i.test(docComment?.value ?? ""),
+      isAsync: isAsync !== undefined,
       start: match.index,
+      body: bodyOpen,
       end,
       className: enclosing?.name ?? null,
     });
@@ -172,8 +180,13 @@ const RESERVED = new Set([
   "delete", "in", "of", "as", "instanceof",
 ]);
 
+/** The source with its comments blanked out, for a reader that wants only what is switched on. */
+export function withoutComments(source) {
+  return tokenize(source).comments.reduce((rest, c) => rest.slice(0, c.start) + " ".repeat(c.end - c.start) + rest.slice(c.end), source);
+}
+
 /** @param {string} code @param {number} open index of `{` */
-function matchBrace(code, open) {
+export function matchBrace(code, open) {
   let depth = 0;
   for (let i = open; i < code.length; i += 1) {
     if (code[i] === "{") depth += 1;
@@ -186,7 +199,7 @@ function matchBrace(code, open) {
 }
 
 /** @param {string} code @param {number} open index of `(` */
-function closeParen(code, open) {
+export function closeParen(code, open) {
   let depth = 0;
   for (let i = open; i < code.length; i += 1) {
     if (code[i] === "(") depth += 1;
