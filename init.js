@@ -1,47 +1,110 @@
 #!/usr/bin/env node
-// One-command setup, in one of two modes.
+// One command, no questions. It sets the kit up for the person who runs it:
 //
-//   local (default)  Nothing enters the repo. The skill is linked into your own
-//                    ~/.claude/skills, the dialect file is generated and excluded locally, and
-//                    the pre-write hook (optional) lives in .claude/settings.local.json.
-//                    Your teammates see no diff at all.
+//   The skills and agents are linked into their home folder, where the agents look for them. The
+//   dialect file and the pre-write hook go in the project's .claude, and git is told to overlook
+//   them in this clone only. Nobody else sees a difference.
 //
-//   team             The framework becomes part of the project. The skill and the checker are
-//                    copied in, the dialect file is committed, and a CI workflow runs the
-//                    invariant checks on pull requests. A teammate clones the repo and has
-//                    everything — no kit clone, no symlink, nothing to install.
+// --team is for a project that wants the rules held in CI as well. It copies the skills, the agents
+// and every tool into the repo, to be committed.
 //
-// It asks two questions: which mode, and which language new tests should be written in.
-// The language answer is pinned into the conventions file, so it survives regeneration even
-// when the existing suite is in the other language — which is exactly the migration case.
+// New tests get the language the suite already has. --ts or --js says otherwise, and that choice is
+// pinned into the conventions file, so it survives regeneration: exactly the migration case.
 //
-// Usage:
-//   node <kit>/init.js [<project-dir>] [--local | --team] [--ts | --js] [--hook]
-//                      [--scaffold <Feature>] [--yes]
+// Usage, from the project's folder, or with a clone of the kit from anywhere:
+//   npx github:awais-manzoor110/playwright-dialect [the same options]
+//   node <kit>/init.js [<project-dir>] [--ts | --js] [--no-hook] [--scaffold <Feature>] [--team]
 //
-// With no mode flag on a terminal it asks; --ts / --js (or --language ts|js) answer the language
-// question the same way. Non-interactive (CI, piped) it defaults to local and to whatever
-// language the project's own tests are written in.
+// --local, --hook and --yes are what it does anyway. They are still accepted.
 // Safe to re-run: every step is idempotent, and switching modes undoes the other one's ignore.
 
 import { spawnSync } from "node:child_process";
 import {
-  cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync,
+  cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { createInterface } from "node:readline";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { leadsOutside } from "./checks/lib/walk.js";
 
-const KIT = dirname(fileURLToPath(import.meta.url));
-const SKILL_NAME = "playwright-authoring";
-const SKILL_SOURCE = join(KIT, "skills", SKILL_NAME);
-const SKILL_LINK = join(homedir(), ".claude", "skills", SKILL_NAME);
+let KIT = dirname(fileURLToPath(import.meta.url));
+/** Started by npx, the kit sits in a cache that npm may empty at any time. */
+const FROM_NPM = KIT.split(sep).includes("node_modules");
+/** Where the kit lives for one person: the README clones it here, and npx leaves a copy here. */
+const MY_KIT = join(homedir(), ".playwright-dialect");
+/** What Claude Code loads by itself: where it looks, under `.claude`, and what the kit calls it. */
+const LOADED = {
+  "skills/playwright-authoring": "skills/playwright-authoring",
+  "skills/prove-flow": "skills/prove-flow",
+  "agents/playwright-dialect": "agents",
+};
+/**
+ * The other tools do not read Claude Code's agents, so each gets the two roles in its own format, on a model that suits
+ * the role. The plan needs judgement, and nothing later makes up for a scenario that nobody thought of. The verifier
+ * has verify-flow.js for the hard part, so a mid-range model will do, but not the cheapest: it has the last word.
+ * What Claude Code uses is in agents/*.md. Prefer a name that a tool keeps up to date by itself, such as `pro`.
+ */
+const MODELS = {
+  "flow-planner": {
+    codex: { model: "gpt-6.2-sol", model_reasoning_effort: "high" },
+    copilot: { model: ["claude-opus-5.6", "claude-opus-5.5", "gpt-6.2-sol"] },
+    gemini: { model: "pro" },
+  },
+  "flow-verifier": {
+    codex: { model: "gpt-6.2-sol", model_reasoning_effort: "medium" },
+    copilot: { model: ["claude-sonnet-5.6", "claude-sonnet-5.5", "gpt-6.2-sol"] },
+    gemini: { model: "flash" },
+  },
+};
+const WRITTEN_BY_US = "Written by playwright-dialect. Run its install command again to update it; remove this line to keep your own changes.";
+/** JSON's strings are TOML's as well. */
+const toml = (fields, body) =>
+  `# ${WRITTEN_BY_US}\n${Object.entries({ ...fields, developer_instructions: body }).map(([key, value]) => `${key} = ${JSON.stringify(value)}\n`).join("")}`;
+const markdown = (fields, body) =>
+  `---\n${Object.entries(fields).map(([key, value]) => `${key}: ${Array.isArray(value) ? `[${value.join(", ")}]` : value}\n`).join("")}---\n${body.trimEnd()}\n\n<!-- ${WRITTEN_BY_US} -->\n`;
+/** Where each tool keeps a person's own agents. Its folder being there is how we know that it is in use. */
+const OTHER_TOOLS = [
+  { tool: "Codex", models: "codex", home: process.env.CODEX_HOME ?? join(homedir(), ".codex"), file: "agents/<name>.toml", format: toml },
+  { tool: "Copilot", models: "copilot", home: process.env.COPILOT_HOME ?? join(homedir(), ".copilot"), file: "agents/<name>.agent.md", format: markdown },
+  // It gives an agent 10 minutes and 30 turns, and refuses a file with a field it does not know.
+  { tool: "Gemini CLI", models: "gemini", home: join(homedir(), ".gemini"), file: "agents/<name>.md", format: markdown, more: { max_turns: 60, timeout_mins: 30 } },
+  { tool: "Antigravity", models: "gemini", home: join(homedir(), ".gemini"), file: "config/agents/<name>.md", format: markdown },
+];
 const CONVENTIONS = ".claude/playwright-conventions.md";
 const LOCAL_SETTINGS = ".claude/settings.local.json";
 const SHARED_SETTINGS = ".claude/settings.json";
 const VENDOR_DIR = ".playwright-dialect";
+/** Everything the skills and agents call `<kit>/…`. Laid out as in the kit, so each path means the same there. */
+const VENDORED = [
+  "checks/check-specs.js", "checks/detect-conventions.js", "checks/scaffold.js", "checks/verify-flow.js",
+  "checks/lib/baseline.js", "checks/lib/flow-contract.js", "checks/lib/flow-probe.js", "checks/lib/flow-rules.js",
+  "checks/lib/rules.js", "checks/lib/spec-pattern.js", "checks/lib/tokenize.js", "checks/lib/walk.js",
+  "hooks/pre-write.js", "adapters", "templates/flow-contract.md",
+];
+/** The contracts the planner writes. Not in `.claude`, where an agent has to ask before every write. */
+const CONTRACTS = "playwright-flows";
+const HOOK_EVENTS = {
+  PreToolUse: "Write|Edit|MultiEdit|Bash|PowerShell",
+  // Nothing says up front which files a command or an MCP tool will write, so those come after.
+  PostToolUse: "Bash|PowerShell|mcp__.*",
+  PostToolUseFailure: "Bash|PowerShell|mcp__.*",
+};
+/** Agents that do not load `.claude` by themselves read this file, so it tells them where to look. */
+const AGENTS = "AGENTS.md";
+const AGENTS_BLOCK = `<!-- playwright-dialect:start (init.js rewrites everything up to playwright-dialect:end) -->
+## Playwright tests
+
+- Asked for new Playwright tests, for a feature, a user flow or a GitHub issue? Read \`.claude/skills/prove-flow/SKILL.md\`
+  and follow it to its report, whichever agent you are: plan, write, prove. Its two roles are in
+  \`.claude/agents/playwright-dialect/\`. If you cannot start subagents, give each role a session of its own:
+  whoever wrote a test does not get to judge it.
+- To change a test that exists, \`.claude/skills/playwright-authoring/SKILL.md\` is enough. This project's own
+  conventions are in \`${CONVENTIONS}\`.
+- Never commit, push or open a pull request on your own. The user reviews the code first.
+- Before you call a test done, run \`node ${VENDOR_DIR}/checks/check-specs.js <files>\` and fix what it reports.
+<!-- playwright-dialect:end -->`;
 const WORKFLOW = ".github/workflows/e2e-authoring-rules.yml";
+const TEST_WORKFLOW = ".github/workflows/e2e-tests.yml";
 const IGNORE_MARKER = "# playwright-dialect — generated locally, never committed";
 const AUTHOR = "Awais Manzoor";
 const AUTHOR_URL = "github.com/awais-manzoor110";
@@ -80,142 +143,53 @@ const notes = [];
 
 const languageLabel = (language) => (language === "ts" ? "TypeScript" : "JavaScript");
 
-let prompts = null;
-/** Lines typed ahead of the question that will consume them. */
-const typedAhead = [];
-let awaitingAnswer = null;
-
 /**
- * One readline interface for every question, reading the `line` event rather than calling
- * question() per prompt. Both details matter: readline consumes input the moment it arrives,
- * so a second answer pasted alongside the first — or supplied while the detector is running —
- * is otherwise emitted with no question pending, and silently dropped.
+ * What to pin, if anything. Without a flag the detector keeps an earlier pin and otherwise follows the suite.
+ * @param {{ decisions: any, specFiles: number }} detected
+ * @returns {"ts" | "js" | "auto" | null}
  */
-function openPrompts() {
-  if (prompts) return prompts;
-  prompts = createInterface({ input: process.stdin, output: process.stdout });
-  prompts.on("line", (line) => {
-    if (awaitingAnswer) {
-      const deliver = awaitingAnswer;
-      awaitingAnswer = null;
-      deliver(line);
-    } else {
-      typedAhead.push(line);
+function languageToPin({ decisions, specFiles }) {
+  if (["ts", "js", "auto"].includes(languageFlag)) {
+    if (languageFlag !== "auto" && languageFlag !== decisions.language && specFiles > 0) {
+      notes.push(`The ${specFiles} existing spec(s) are ${languageLabel(decisions.language)}, but new files will be ${languageLabel(languageFlag)}, as you asked.`);
     }
-  });
-  // End of input with a question outstanding means "take the default", not "hang forever".
-  prompts.on("close", () => {
-    if (awaitingAnswer) {
-      const deliver = awaitingAnswer;
-      awaitingAnswer = null;
-      deliver("");
-    }
-  });
-  return prompts;
-}
-
-/** @param {string} question @returns {Promise<string>} */
-async function ask(question) {
-  openPrompts();
-  process.stdout.write(question);
-  const answer = typedAhead.length > 0
-    ? /** @type {string} */ (typedAhead.shift())
-    : await new Promise((r) => {
-        awaitingAnswer = r;
-      });
-  console.log("");
-  return answer;
-}
-
-/** Release stdin once the last question has been asked, so the process can exit. */
-function closePrompts() {
-  prompts?.close();
-  prompts = null;
-}
-
-/** @returns {Promise<"local" | "team">} */
-async function chooseMode() {
-  if (flag("team")) return "team";
-  if (flag("local") || flag("yes")) return "local";
-  if (!process.stdin.isTTY) {
-    notes.push("Not a terminal, so local mode was assumed. Pass --team to share the framework with the repo.");
-    return "local";
+    return languageFlag;
   }
-  console.log("How should this project use playwright-dialect?\n");
-  console.log("  1) local  (default) — nothing enters the repo. Generated files are excluded");
-  console.log("                        locally; your teammates see no diff.");
-  console.log("  2) team             — the skill and checker are copied into the repo, the");
-  console.log("                        dialect file is committed, and CI checks pull requests.");
-  console.log("                        A teammate clones and has everything.\n");
-  const answer = await ask("Choose [1/2] (default 1): ");
-  return /^\s*(2|team|t)\s*$/i.test(answer) ? "team" : "local";
-}
-
-/**
- * The language for NEW files. The default is whatever the project already does, so the common
- * answer is just Enter — but a suite mid-migration needs to say otherwise, and that answer is
- * pinned into the conventions file rather than re-derived from the specs on every regeneration.
- * @param {{ language: "ts" | "js", languagePinned: boolean }} detected
- * @param {number} specCount
- * @returns {Promise<"ts" | "js">}
- */
-async function chooseLanguage(detected, specCount) {
-  if (languageFlag === "ts" || languageFlag === "js") return languageFlag;
   if (languageFlag) notes.push(`Ignored --language ${languageFlag}: expected ts or js.`);
-
-  const evidence = detected.languagePinned
-    ? `pinned to ${languageLabel(detected.language)} by an earlier run`
-    : specCount > 0
-      ? `this project's ${specCount} existing spec file(s) are ${languageLabel(detected.language)}`
-      : "no tests to read, so this is a guess from the project layout";
-
-  if (flag("yes") || !process.stdin.isTTY) {
-    notes.push(`Language was not asked (non-interactive), so ${languageLabel(detected.language)} was used — ${evidence}. Re-run with --ts or --js to change it.`);
-    return detected.language;
-  }
-
-  console.log("Which language should NEW tests be written in?\n");
-  console.log("  1) TypeScript");
-  console.log("  2) JavaScript\n");
-  console.log(`  Detected: ${evidence}.\n`);
-  const answer = await ask(`Choose [1/2] (default ${detected.language === "ts" ? "1" : "2"} — ${languageLabel(detected.language)}): `);
-  const chosen = /^\s*(1|ts|typescript)\s*$/i.test(answer) ? "ts" : /^\s*(2|js|javascript)\s*$/i.test(answer) ? "js" : detected.language;
-  if (chosen !== detected.language && specCount > 0) {
-    notes.push(`You chose ${languageLabel(chosen)}, but the ${specCount} existing spec(s) are ${languageLabel(detected.language)}. New files will be ${languageLabel(chosen)}; the choice is recorded in ${CONVENTIONS} and survives regeneration.`);
-  }
-  return chosen;
+  if (specFiles === 0 && !decisions.languagePinned) notes.push(`No tests to read, so ${languageLabel(decisions.language)} is a guess from the project's files. Run it again with --ts or --js to change it.`);
+  return null;
 }
 
-// ---- skill availability ----------------------------------------------------
+// ---- skills and agents --------------------------------------------------------
 // A copy is the last resort, and it has to be recognisable as ours on the next run so it can be
 // refreshed rather than mistaken for something the user put there by hand.
 const COPY_MARKER = ".playwright-dialect-copy";
 
 /**
- * Point ~/.claude/skills/<skill> at the kit. A symlink is the goal — it tracks the kit, so
- * `git pull` in the kit updates the skill. Windows only grants symlink rights to an elevated
+ * Point a folder in ~/.claude at the kit. A symlink is the goal — it tracks the kit, so
+ * `git pull` in the kit updates the skill or agent. Windows only grants symlink rights to an elevated
  * shell or one with Developer Mode enabled, so fall back to a directory junction (no privilege
  * needed, same effect) and, failing that, to a copy that the next run refreshes.
  */
-function linkSkillForMe() {
-  mkdirSync(dirname(SKILL_LINK), { recursive: true });
+function linkForMe(source, link) {
+  mkdirSync(dirname(link), { recursive: true });
   let current = null;
   let isCopy = false;
   try {
-    current = lstatSync(SKILL_LINK).isSymbolicLink() ? resolve(dirname(SKILL_LINK), readlinkSync(SKILL_LINK)) : SKILL_LINK;
-    isCopy = current === SKILL_LINK && existsSync(join(SKILL_LINK, COPY_MARKER));
+    current = lstatSync(link).isSymbolicLink() ? resolve(dirname(link), readlinkSync(link)) : link;
+    isCopy = current === link && existsSync(join(link, COPY_MARKER));
   } catch {
     current = null;
   }
-  if (current === SKILL_SOURCE) return done.push(`Skill already linked: ${SKILL_LINK}`);
-  if (isCopy) return copySkillForMe("Refreshed");
+  if (current === source) return done.push(`Already linked: ${link}`);
+  if (isCopy) return copyForMe(source, link, "Refreshed");
   if (current !== null) {
-    return notes.push(`${SKILL_LINK} already exists and points at ${current}. Leaving it alone — remove it and re-run if you meant to replace it.`);
+    return notes.push(`${link} already exists and points at ${current}. Leaving it alone — remove it and re-run if you meant to replace it.`);
   }
 
   try {
-    symlinkSync(SKILL_SOURCE, SKILL_LINK, "dir");
-    return done.push(`Linked the skill for you: ${SKILL_LINK} → ${SKILL_SOURCE}`);
+    symlinkSync(source, link, "dir");
+    return done.push(`Linked ${link} → ${source}`);
   } catch (error) {
     // Only a permission refusal is worth working around; anything else is a real failure.
     if (!["EPERM", "EACCES", "ENOSYS"].includes(error.code)) throw error;
@@ -223,46 +197,81 @@ function linkSkillForMe() {
   try {
     // A junction is Windows' unprivileged directory link. The type is ignored on POSIX, where
     // this second attempt simply fails the same way the first did and we fall through to a copy.
-    symlinkSync(SKILL_SOURCE, SKILL_LINK, "junction");
-    return done.push(`Linked the skill for you: ${SKILL_LINK} → ${SKILL_SOURCE} (junction — Windows refused a symlink)`);
+    symlinkSync(source, link, "junction");
+    return done.push(`Linked ${link} → ${source} (junction — Windows refused a symlink)`);
   } catch (error) {
-    notes.push(`Your account cannot create links here (${error.code}), so the skill was copied instead of linked. Enable Developer Mode on Windows, or run the shell as administrator, if you would rather have a link that tracks the kit.`);
+    notes.push(`Your account cannot create links here (${error.code}), so ${link} is a copy instead of a link. Enable Developer Mode on Windows, or run the shell as administrator, if you would rather have a link that tracks the kit.`);
   }
-  copySkillForMe("Copied");
+  copyForMe(source, link, "Copied");
 }
 
-/** @param {"Copied" | "Refreshed"} verb */
-function copySkillForMe(verb) {
-  rmSync(SKILL_LINK, { recursive: true, force: true });
-  cpSync(SKILL_SOURCE, SKILL_LINK, { recursive: true });
+/** @param {string} source @param {string} link @param {"Copied" | "Refreshed"} verb */
+function copyForMe(source, link, verb) {
+  rmSync(link, { recursive: true, force: true });
+  cpSync(source, link, { recursive: true });
   writeFileSync(
-    join(SKILL_LINK, COPY_MARKER),
-    `Copied from ${SKILL_SOURCE} by init.js. Re-run init.js to refresh; delete this file to keep local edits.\n`,
+    join(link, COPY_MARKER),
+    `Copied from ${source} by init.js. Re-run init.js to refresh; delete this file to keep local edits.\n`,
     "utf8",
   );
-  done.push(`${verb} the skill into ${SKILL_LINK} — a copy, so re-run init.js after updating the kit`);
+  done.push(`${verb} ${link} — a copy, so re-run init.js after updating the kit`);
 }
 
-function copySkillIntoProject() {
-  const destination = join(target, ".claude", "skills", SKILL_NAME);
-  mkdirSync(dirname(destination), { recursive: true });
-  cpSync(SKILL_SOURCE, destination, { recursive: true });
-  done.push(`Copied the skill into ${relative(target, destination)} — Claude Code loads project skills automatically`);
-  if (existsSync(SKILL_LINK)) {
-    notes.push(`You also have a personal copy at ${SKILL_LINK}. Two skills with one name is ambiguous — the project copy is the one this repo's contributors get, so consider removing the symlink while working here.`);
+function writeOtherAgents() {
+  for (const { tool, models, home, file, format, more } of OTHER_TOOLS) {
+    if (!existsSync(home)) continue;
+    for (const [name, choice] of Object.entries(MODELS)) {
+      const path = join(home, file.replace("<name>", name));
+      if (existsSync(path) && !readFileSync(path, "utf8").includes(WRITTEN_BY_US)) {
+        notes.push(`${path} is not ours, or you made it your own, so it was left alone.`);
+        continue;
+      }
+      const [, frontmatter, body] = /^---\n([\s\S]*?)\n---\n+([\s\S]*)$/.exec(readFileSync(join(KIT, "agents", `${name}.md`), "utf8").replace(/\r\n/g, "\n"));
+      const [, description] = /^description: (.+)$/m.exec(frontmatter);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, format({ name, description, ...choice[models], ...more }, body), "utf8");
+    }
+    done.push(`Gave ${tool} the planner and the verifier, in ${dirname(join(home, file))}`);
   }
 }
 
-/** Copy the checker in, self-contained, so CI and teammates need nothing else. */
-function vendorChecker() {
+function copyIntoProject() {
+  for (const [place, source] of Object.entries(LOADED)) {
+    const destination = join(target, ".claude", place);
+    mkdirSync(dirname(destination), { recursive: true });
+    cpSync(join(KIT, source), destination, { recursive: true });
+    const mine = join(homedir(), ".claude", place);
+    if (existsSync(mine)) notes.push(`You also have ${mine}. Two with one name is ambiguous — the project's copy is the one this repo's contributors get, so consider removing yours while working here.`);
+  }
+  done.push("Copied the skills and agents into .claude/ — Claude Code loads them for everyone who opens the project");
+}
+
+/** Leave the rest of the file alone: it is the project's, and only the block between the markers is ours. */
+function pointAgents() {
+  const file = join(target, AGENTS);
+  const before = existsSync(file) ? readFileSync(file, "utf8") : "";
+  const ours = /<!-- playwright-dialect:start[\s\S]*?playwright-dialect:end -->/;
+  const after = ours.test(before) ? before.replace(ours, () => AGENTS_BLOCK) : `${before.trimEnd()}${before.trim() ? "\n\n" : ""}${AGENTS_BLOCK}\n`;
+  if (after !== before) writeFileSync(file, after, "utf8");
+  done.push(`${AGENTS} tells Cursor, Codex, Copilot and other agents where the skills are`);
+}
+
+/** Out of npm's cache, to a place the links in ~/.claude can rely on. A clone that is there already wins. */
+function settleKit() {
+  if (existsSync(join(MY_KIT, ".git"))) notes.push(`Used your clone in ${MY_KIT}. Run \`git pull\` there to update it.`);
+  else {
+    cpSync(KIT, MY_KIT, { recursive: true });
+    done.push(`Copied the kit to ${MY_KIT}. Run the same command again to update it`);
+  }
+  KIT = MY_KIT;
+}
+
+/** Copy the tools in, self-contained, so CI and teammates need nothing else. */
+function vendorKit() {
   const destination = join(target, VENDOR_DIR);
-  mkdirSync(join(destination, "lib"), { recursive: true });
-  for (const file of ["lib/tokenize.js", "lib/rules.js", "lib/spec-pattern.js", "lib/walk.js", "check-specs.js"]) {
-    cpSync(join(KIT, "checks", file), join(destination, file));
-  }
-  // pre-write.js reaches up into ../checks/lib in the kit; vendored, lib/ is a sibling.
-  const hook = readFileSync(join(KIT, "hooks", "pre-write.js"), "utf8").replace(/\.\.\/checks\/lib\//g, "./lib/");
-  writeFileSync(join(destination, "pre-write.js"), hook, "utf8");
+  for (const path of VENDORED) cpSync(join(KIT, path), join(destination, path), { recursive: true });
+  // An earlier version kept these three at the top.
+  for (const old of ["check-specs.js", "pre-write.js", "lib"]) rmSync(join(destination, old), { recursive: true, force: true });
   // Its own type:module, so the vendored copy works whether or not the host project is ESM.
   writeFileSync(
     join(destination, "package.json"),
@@ -273,17 +282,18 @@ function vendorChecker() {
     [
       "# playwright-dialect (vendored)",
       "",
-      "A self-contained copy of the invariant checker, committed so CI and every teammate can run",
-      "it without cloning anything. Do not edit these files here — change them in the kit and",
-      "re-run `init.js <project> --team` to refresh the copy.",
+      "A self-contained copy of the checker, the convention detector, the generator, the verifier and",
+      "their guides, committed so CI and every teammate can use them without cloning anything. Do not",
+      "edit these files here — change them in the kit and re-run `init.js <project> --team` to refresh them.",
       "",
-      "    node .playwright-dialect/check-specs.js <paths>",
-      "",
-      `Copied from: ${KIT}`,
+      "    node .playwright-dialect/checks/check-specs.js <paths>       # check what was written",
+      "    node .playwright-dialect/checks/detect-conventions.js .     # re-read the suite",
+      "    node .playwright-dialect/checks/scaffold.js . <Feature>     # generate a first test",
+      "    node .playwright-dialect/checks/verify-flow.js <spec>       # prove that a test can fail",
       "",
     ].join("\n"),
   );
-  done.push(`Vendored the checker into ${VENDOR_DIR}/ — self-contained, no dependencies`);
+  done.push(`Copied the checker, detector, generator, verifier and guides into ${VENDOR_DIR}/ — self-contained, no dependencies`);
 }
 
 // ---- dialect --------------------------------------------------------------
@@ -310,33 +320,34 @@ function peekConventions() {
   }
 }
 
-/** @param {"ts" | "js" | "auto"} language @returns {boolean} */
+/** @param {"ts" | "js" | "auto" | null} language @returns {boolean} */
 function writeConventions(language) {
   const result = spawnSync(
     process.execPath,
-    [join(KIT, "checks", "detect-conventions.js"), target, "--language", language],
-    { encoding: "utf8" },
+    [join(KIT, "checks", "detect-conventions.js"), ".", ...(language ? ["--language", language] : [])],
+    // From inside, so the file it writes names no folder on this machine: team mode commits it.
+    { encoding: "utf8", cwd: target },
   );
   if (result.status !== 0) {
     notes.push(`detect-conventions failed: ${(result.stderr || result.stdout || "").trim() || "unknown error"}`);
     return false;
   }
   done.push(result.stdout.trim().replace(/^detect-conventions: wrote \S+/, `Read the project into ${CONVENTIONS}`));
-  done.push(
-    language === "auto"
-      ? `Cleared the language pin — new files follow whatever the suite uses, re-read on every run (${CONVENTIONS})`
-      : `Pinned ${languageLabel(language)} for new files — recorded in ${CONVENTIONS}, so regenerating keeps it`,
-  );
+  if (language === "auto") done.push("Cleared the language pin: new files follow whatever the suite uses");
+  else if (language) done.push(`Pinned ${languageLabel(language)} for new files`);
   return true;
 }
 
 // ---- enforcement ----------------------------------------------------------
 /** @param {"local" | "team"} mode */
 function wireHook(mode) {
-  if (!flag("hook") && mode === "local") return;
+  if (flag("no-hook")) return;
   const shared = mode === "team";
   const settingsPath = join(target, shared ? SHARED_SETTINGS : LOCAL_SETTINGS);
-  const command = shared ? `node ${VENDOR_DIR}/pre-write.js` : `node ${join(KIT, "hooks", "pre-write.js")}`;
+  // From the project's root rather than the working directory, which moves with every `cd`. As an
+  // argument rather than one long command, so that no shell gets to split it at a space or, on
+  // Windows, to read the variable its own way.
+  const script = `${shared ? `\${CLAUDE_PROJECT_DIR}/${VENDOR_DIR}` : KIT.split(sep).join("/")}/hooks/pre-write.js`;
   let settings = {};
   if (existsSync(settingsPath)) {
     try {
@@ -346,69 +357,171 @@ function wireHook(mode) {
       return;
     }
   }
+  const before = JSON.stringify(settings);
   settings.hooks ??= {};
-  settings.hooks.PreToolUse ??= [];
-  const already = settings.hooks.PreToolUse.some((entry) =>
-    (entry?.hooks ?? []).some((h) => typeof h?.command === "string" && h.command.includes("pre-write.js")),
-  );
-  if (already) return done.push(`Hook already wired in ${shared ? SHARED_SETTINGS : LOCAL_SETTINGS}`);
-  settings.hooks.PreToolUse.push({ matcher: "Write|Edit|MultiEdit", hooks: [{ type: "command", command }] });
+  for (const [event, matcher] of Object.entries(HOOK_EVENTS)) {
+    const entries = (settings.hooks[event] ??= []);
+    // An earlier version did not look at commands before they ran.
+    for (const entry of entries) if (entry?.matcher === "Write|Edit|MultiEdit" && JSON.stringify(entry.hooks ?? "").includes("pre-write.js")) entry.matcher = matcher;
+    const wired = entries.flatMap((entry) => entry?.hooks ?? []).find((h) => `${h?.command} ${h?.args}`.includes("pre-write.js"));
+    if (!wired) entries.push({ matcher, hooks: [{ type: "command", command: "node", args: [script] }] });
+    // From an earlier run: the kit may have moved since, or be called in a way that breaks on a space.
+    else if (/^node( "?[^"]*pre-write\.js"?)?$/.test(wired.command)) Object.assign(wired, { command: "node", args: [script] });
+  }
+  if (JSON.stringify(settings) === before) return done.push(`Hook already wired in ${shared ? SHARED_SETTINGS : LOCAL_SETTINGS}`);
   mkdirSync(dirname(settingsPath), { recursive: true });
   writeFileSync(settingsPath, `${JSON.stringify(settings, null, 2)}\n`, "utf8");
-  done.push(`Wired the pre-write hook into ${shared ? SHARED_SETTINGS : LOCAL_SETTINGS} — violations are refused before a file is written`);
+  done.push(`Wired the hook into ${shared ? SHARED_SETTINGS : LOCAL_SETTINGS} — a write that adds a violation is refused, and no commit or push happens without your yes`);
 }
 
-/** @param {Record<string, any>} decisions */
-function writeWorkflow(decisions) {
-  const paths = [decisions?.specDir, decisions?.pageObjectDir].filter(Boolean);
-  const checkTargets = paths.length ? paths.join(" ") : ".";
+/**
+ * Every folder that holds a spec or a page object, leaving out those inside another one.
+ * @param {{ decisions: any, specDirs: object, poDirs: object }} detected
+ */
+function foldersToCheck({ decisions, specDirs, poDirs }) {
+  const all = [...new Set([decisions.specDir, decisions.pageObjectDir, ...Object.keys(specDirs), ...Object.keys(poDirs)])]
+    .filter((folder) => folder && existsSync(join(target, folder)));
+  return all.filter((folder) => !all.some((other) => other !== folder && (other === "." || folder.startsWith(`${other}/`))));
+}
+
+/** @param {string[]} folders */
+function writeWorkflow(folders) {
   const file = join(target, WORKFLOW);
-  if (existsSync(file)) return done.push(`Workflow already present: ${WORKFLOW}`);
+  const present = existsSync(file);
+  // One that calls the checker where an earlier version put it would now fail on every run.
+  if (present && !readFileSync(file, "utf8").includes(`${VENDOR_DIR}/check-specs.js`)) return done.push(`Workflow already present: ${WORKFLOW}`);
+  const quoted = folders.map((folder) => (/^[\w./@-]+$/.test(folder) ? folder : `'${folder.replaceAll("'", `'\\''`)}'`));
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(
     file,
     `name: E2E authoring rules
 
 # Added by playwright-dialect (team mode). Runs the vendored checker in .playwright-dialect/,
-# so this needs nothing installed and no access to the kit.
+# so this needs nothing installed and no access to the kit. Only a violation that the change itself
+# adds fails the run. Drop "--since HEAD^" to hold the whole suite to the rules.
 on:
   pull_request:
-    paths:
-      - "${checkTargets.split(" ")[0]}/**"
-      - ".playwright-dialect/**"
   push:
     branches: [main, master]
+
+permissions:
+  contents: read
 
 jobs:
   invariants:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
         with:
-          node-version: 20
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: lts/*
       - name: Playwright authoring invariants
-        run: node .playwright-dialect/check-specs.js ${checkTargets}
+        run: node ${VENDOR_DIR}/checks/check-specs.js --since HEAD^ ${quoted.join(" ")}
 `,
     "utf8",
   );
-  done.push(`Added ${WORKFLOW} — pull requests are checked against the invariants`);
+  if (present) notes.push(`Rewrote ${WORKFLOW}, because the checker it called has moved. If you had edited it, \`git diff\` shows what to put back.`);
+  done.push(`${present ? "Updated" : "Added"} ${WORKFLOW} — a pull request fails on the violations it adds`);
+}
+
+const INSTALL = {
+  "pnpm-lock.yaml": "npx --yes corepack pnpm install --frozen-lockfile",
+  "yarn.lock": "npx --yes corepack yarn install",
+  "bun.lock": "npx --yes bun install --frozen-lockfile",
+  "bun.lockb": "npx --yes bun install --frozen-lockfile",
+  "package-lock.json": "npm ci",
+};
+
+/**
+ * Rules on how a test is written are worth little if nothing ever runs it. A runner can only do
+ * that when it can start the app, which is exactly what `webServer` in the config describes.
+ * @param {{ hasWebServer?: boolean }} config
+ */
+function writeTestWorkflow(config) {
+  const folder = dirname(join(target, TEST_WORKFLOW));
+  const manifest = join(target, "package.json");
+  let scripts = {};
+  try {
+    scripts = JSON.parse(readFileSync(manifest, "utf8")).scripts ?? {};
+  } catch {
+    // No package.json, or not a readable one: then nothing runs the tests by name.
+  }
+  const names = Object.keys(scripts).filter((name) => /playwright test/.test(scripts[name])).map((name) => name.replace(/[^\w:-]/g, "\\$&"));
+  const runsTests = new RegExp(["playwright test", ...names.map((name) => `\\b(?:npm|pnpm|yarn|bun)(?: run)? ${name}(?![\\w:-])`)].join("|"));
+  const already = existsSync(folder) && readdirSync(folder).find((name) => /\.ya?ml$/.test(name) && runsTests.test(readFileSync(join(folder, name), "utf8")));
+  if (already) {
+    if (existsSync(join(target, CONTRACTS)) && !readFileSync(join(folder, already), "utf8").includes("verify-flow.js")) {
+      notes.push(`CI runs the tests but does not hold them to the contracts in ${CONTRACTS}/. Add this step after them: node ${VENDOR_DIR}/checks/verify-flow.js --contract ${CONTRACTS} --repeat 2`);
+    }
+    return done.push(`CI already runs the tests, in .github/workflows/${already}`);
+  }
+  if (!config.hasWebServer) {
+    return notes.push("CI checks how the tests are written but does not run them: playwright.config has no `webServer`, so a runner could not start your app. Add one and re-run, or run them from a workflow of your own.");
+  }
+  const install = INSTALL[Object.keys(INSTALL).find((lock) => existsSync(join(target, lock)))] ?? "npm install";
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(target, TEST_WORKFLOW),
+    `name: E2E tests
+
+# Added by playwright-dialect (team mode). playwright.config starts the app through \`webServer\`.
+# Anything else the tests need, such as a database or secrets, has to be added here.
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: lts/*
+      - run: ${install}
+      - run: npx playwright install --with-deps
+      - run: npx playwright test
+      # Breaks the app under each test that a flow contract asks for, so that none goes hollow later.
+      - if: \${{ hashFiles('${CONTRACTS}/*.md') != '' }}
+        run: node ${VENDOR_DIR}/checks/verify-flow.js --contract ${CONTRACTS} --repeat 2
+      - uses: actions/upload-artifact@v5
+        if: \${{ !cancelled() }}
+        with:
+          name: playwright-report
+          path: playwright-report/
+`,
+    "utf8",
+  );
+  done.push(`Added ${TEST_WORKFLOW} — pull requests run the tests; check that \`webServer\` starts everything they need`);
 }
 
 // ---- generated files: local-only, or committed ----------------------------
 /** @param {"local" | "team"} mode */
 function manageIgnore(mode) {
-  const gitDir = join(target, ".git");
-  if (!existsSync(gitDir)) {
+  // Asked of git, because the project may be a folder deep inside the repository, a worktree or a submodule.
+  const git = spawnSync("git", ["rev-parse", "--git-path", "info/exclude", "--show-prefix"], { cwd: target, encoding: "utf8" });
+  if (git.status !== 0) {
     return notes.push("Not a git repository, so nothing was ignored or committed — the generated files are simply local.");
   }
-  const excludeFile = join(gitDir, "info", "exclude");
-  const entries = [CONVENTIONS, LOCAL_SETTINGS];
+  const [excludePath, prefix] = git.stdout.split("\n");
+  const excludeFile = resolve(target, excludePath);
+  const below = prefix && !flag("gitignore") ? `/${prefix.replace(/[\\*?[]/g, "\\$&")}` : "";
+  const entries = [CONVENTIONS, LOCAL_SETTINGS, `${CONTRACTS}/`].map((entry) => below + entry);
   const existing = existsSync(excludeFile) ? readFileSync(excludeFile, "utf8") : "";
 
   if (mode === "team") {
     // Team mode means these files are the shared artefact. Undo any earlier local run.
-    if (!existing.includes(IGNORE_MARKER)) {
+    if (!existing.split("\n").some((line) => entries.includes(line.trim()))) {
       return done.push("Generated files are committable — nothing is ignored in team mode");
     }
     const kept = existing.split("\n").filter((line) => line.trim() !== IGNORE_MARKER && !entries.includes(line.trim()));
@@ -443,7 +556,10 @@ function scaffold(language) {
   );
   const output = (result.stdout || "").trim();
   if (result.status !== 0) return notes.push(`scaffold failed: ${(result.stderr || output).trim()}`);
-  for (const line of output.split("\n").filter((l) => /wrote:|skipped/.test(l))) done.push(line.trim());
+  for (const line of output.split("\n")) {
+    if (/^\s*(?:wrote:|skipped)/.test(line)) done.push(line.trim());
+    if (/^\s*register /.test(line)) notes.push(line.trim());
+  }
 }
 
 /** Sign-off, printed only after a run that actually installed something. */
@@ -472,43 +588,76 @@ function summarise() {
       console.log(`  ${cells[0]}: ${cells[1].replace(/\*\*/g, "")}`);
     }
   }
-  if (/\*\*0 spec file\(s\)\*\*/.test(text)) {
+  if (scaffoldName === null && /\*\*0 spec file\(s\)\*\*/.test(text)) {
     console.log("\n  No tests found, so there was no dialect to read. Either decide the conventions up");
     console.log(`  front by copying ${join(KIT, "templates", "playwright-conventions-stub.md")}`);
     console.log(`  over ${CONVENTIONS}, or re-run with --scaffold <Feature> to generate a first test.`);
   }
 }
 
-const mode = await chooseMode();
-console.log(`playwright-dialect init — ${mode} mode\n  kit:     ${KIT}\n  project: ${target}\n`);
+const mode = flag("team") ? "team" : "local";
+if (FROM_NPM && mode === "local") settleKit();
+console.log(`playwright-dialect — ${mode === "team" ? "for the whole team" : "only for you"}\n  kit:     ${KIT}\n  project: ${target}\n`);
+
+/** Every file below a path in the kit, by its place in there. */
+const filesIn = (path) => (lstatSync(join(KIT, path)).isDirectory() ? readdirSync(join(KIT, path)).flatMap((name) => filesIn(join(path, name))) : [path]);
+const written = mode === "local"
+  ? [CONVENTIONS, LOCAL_SETTINGS, ".gitignore"]
+  : [
+      CONVENTIONS, SHARED_SETTINGS, AGENTS, WORKFLOW, TEST_WORKFLOW,
+      ...["package.json", "README.md", ...VENDORED.flatMap(filesIn)].map((path) => join(VENDOR_DIR, path)),
+      ...Object.entries(LOADED).flatMap(([place, source]) => filesIn(source).map((path) => join(".claude", place, relative(source, path)))),
+    ];
+const planted = existsSync(target) ? written.filter((path) => leadsOutside(target, join(target, path))) : [];
+if (planted.length > 0) {
+  console.error(`Nothing was installed. These are links that lead out of this repository, and writing to them would change files elsewhere:\n  ${planted.join("\n  ")}\nRemove them if you did not make them.`);
+  process.exit(1);
+}
 
 // The kit sitting inside the project is almost always an accident — a shell that did not expand
 // `~` when cloning, leaving a literal `~` directory here. It matters because the detector reads
 // every spec under the project, and the kit's own example specs would then be read as yours.
-if (KIT.startsWith(`${target}${sep}`)) {
+if (!FROM_NPM && KIT.startsWith(`${target}${sep}`)) {
   notes.push(`The kit is inside the project (${relative(target, KIT)}). Move it somewhere outside this repo and re-run, otherwise the kit's example specs are read as this project's tests. A literal "~" directory usually means a shell that did not expand the tilde — clone with an explicit path such as C:\\Users\\<you>\\dev\\playwright-dialect.`);
 }
 
-if (mode === "local" && !flag("no-link")) linkSkillForMe();
-else if (mode === "local") notes.push("Skipped the symlink step (--no-link).");
+if (mode === "local" && !flag("no-link")) {
+  for (const [place, source] of Object.entries(LOADED)) {
+    linkForMe(join(KIT, source), join(homedir(), ".claude", place));
+    // Where Codex, Copilot and others look for a person's own skills. They have no such place for agents.
+    if (place.startsWith("skills/")) linkForMe(join(KIT, source), join(homedir(), ".agents", place));
+  }
+  writeOtherAgents();
+} else if (mode === "local") notes.push("Skipped the symlink step (--no-link).");
 
-// `--language auto` is not an answer to the question — it discards any earlier pin and goes
-// back to matching the suite, so there is nothing to ask.
-const unpin = languageFlag === "auto";
 const detected = peekConventions();
-const language = detected === null ? null : unpin ? "auto" : await chooseLanguage(detected.decisions, detected.specFiles);
-closePrompts(); // No more questions past this point, on any path.
+const language = detected && languageToPin(detected);
+if (detected && !detected.config.file) {
+  const { stdout } = spawnSync("git", ["ls-files", "*playwright.config.*"], { cwd: target, encoding: "utf8" });
+  const elsewhere = [...new Set((stdout ?? "").split("\n").filter(Boolean).map((path) => dirname(path)))];
+  notes.push(`There is no playwright.config in this folder. ${elsewhere.length > 0 ? `Run this again in ${elsewhere.join(" or ")}, where there is one.` : "No Playwright yet? Start with: npm init playwright@latest"}`);
+}
 
 let decisions = null;
 if (detected !== null && writeConventions(language)) {
   decisions = detected.decisions;
   if (mode === "team") {
-    copySkillIntoProject();
-    vendorChecker();
-    writeWorkflow(decisions);
+    copyIntoProject();
+    vendorKit();
+    pointAgents();
   }
   wireHook(mode);
-  scaffold(language);
+  scaffold(language ?? decisions.language);
+  if (mode === "team") {
+    const folders = foldersToCheck(detected);
+    if (folders.length === 0) {
+      notes.push("No tests yet, so CI has nothing to do. Re-run with --team after the first one to add the workflows.");
+    } else {
+      writeWorkflow(folders);
+      writeTestWorkflow(detected.config);
+      if (!existsSync(join(target, ".git"))) notes.push("GitHub only reads .github/workflows at the root of a repository, and this folder is not one. Move the workflows there and adjust their paths.");
+    }
+  }
   manageIgnore(mode);
 }
 
@@ -517,14 +666,15 @@ for (const line of notes) console.log(`! ${line}`);
 if (decisions !== null) summarise();
 
 if (decisions !== null) {
-  console.log(`\nOpen ${CONVENTIONS} and correct anything the pattern matcher got wrong — the counts`);
-  console.log("beside each row show how much evidence there was. Then just ask for a test.\n");
+  console.log(`\nSomething wrong there? Correct it in ${CONVENTIONS}.`);
+  console.log('\nNow open a new session with your agent in this folder and ask: "Write tests for the checkout page."\n');
   if (mode === "team") {
     console.log("Commit these to share the framework with the repo:");
-    console.log(`  git add ${CONVENTIONS} ${VENDOR_DIR} ${WORKFLOW} .claude/skills .claude/settings.json`);
-  } else {
-    console.log(`Check a test before calling it done:\n  node ${join(KIT, "checks", "check-specs.js")} <path>`);
+    const shared = [CONVENTIONS, VENDOR_DIR, WORKFLOW, TEST_WORKFLOW, ".claude/skills", ".claude/agents", SHARED_SETTINGS, AGENTS];
+    console.log(`  git add ${shared.filter((path) => existsSync(join(target, path))).join(" ")}`);
   }
   // Last thing on screen, and only on success — "enjoy" over a failed install reads badly.
   banner();
+} else {
+  process.exitCode = 1;
 }
