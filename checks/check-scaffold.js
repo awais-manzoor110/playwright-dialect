@@ -6,7 +6,7 @@
 // Usage: node checks/check-scaffold.js
 
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -94,15 +94,66 @@ function pinSurvives(language, pin) {
   rmSync(root, { recursive: true, force: true });
 }
 
+/** A suite that locates by role gets a page object that does, not a new attribute to maintain. */
+function followsRoles() {
+  const label = "role-based project";
+  const root = seedProject("ts");
+  writeFileSync(join(root, "tests", "seed.spec.ts"), 'import { test } from "@playwright/test";\ntest("seed", async ({ page }) => { await page.getByRole("button", { name: "Save" }).click(); });\n');
+  spawnSync(process.execPath, [join(KIT, "checks", "scaffold.js"), root, "Orders", "--write"], { encoding: "utf8" });
+  assertGenerated(root, "ts", label);
+  const generated = walk(root).filter((file) => !file.includes("seed.spec")).map((file) => readFileSync(file, "utf8")).join("\n");
+  if (!generated.includes("getByRole(") || /\.locator\(/.test(generated)) problems.push(`${label}: the page object does not locate by role, although the suite does`);
+  rmSync(root, { recursive: true, force: true });
+}
+
+/**
+ * A spec gets its page object the way the suite's specs do, and the suite's own fixture file stays as it is.
+ * @param {string} label @param {Record<string, string>} files @param {RegExp[]} expected @param {RegExp} unwanted
+ */
+function followsDelivery(label, files, expected, unwanted) {
+  const root = mkdtempSync(join(tmpdir(), "playwright-dialect-fixtures-"));
+  for (const [path, body] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), body);
+  }
+  const { stdout } = spawnSync(process.execPath, [join(KIT, "checks", "scaffold.js"), root, "Orders", "--write"], { encoding: "utf8" });
+  const read = (path) => (existsSync(join(root, path)) ? readFileSync(join(root, path), "utf8") : "");
+  const output = [stdout, ...walk(root).filter((file) => /orders|base-test/i.test(file)).map((file) => readFileSync(file, "utf8"))].join("\n");
+  for (const pattern of expected) if (!pattern.test(output)) problems.push(`${label}: expected ${pattern} in the output`);
+  if (unwanted.test(output)) problems.push(`${label}: did not expect ${unwanted} in the output`);
+  for (const [path, body] of Object.entries(files)) if (read(path) !== body) problems.push(`${label}: changed ${path}, which the suite already had`);
+  rmSync(root, { recursive: true, force: true });
+}
+const LOGIN_PAGE = `import { expect } from "@playwright/test";\nexport class LoginPage {\n  constructor(page) { this.page = page; }\n  async signIn() { await this.page.locator("#go").click(); }\n}\n`;
+followsDelivery("no tests yet", { "package.json": "{}" },
+  [/import \{ test \} from "\.\.\/fixtures\/base-test\.js"/, /async \(\{ ordersPage \}\) =>/, /base\.extend\(/], /const orders = new|register/);
+followsDelivery("page objects as fixtures", {
+  "pages/loginPage.js": LOGIN_PAGE,
+  "support/base-test.js": `import { test as base } from "@playwright/test";\nimport { LoginPage } from "../pages/loginPage.js";\nexport const test = base.extend({ loginPage: async ({ page }, use) => { await use(new LoginPage(page)); } });\n`,
+  "support/index.js": `export * from "./base-test.js";\n`,
+  "tests/shop/login.spec.js": `import { test } from "../../support/index.js";\ntest("signs in", async ({ loginPage }) => { await loginPage.signIn(); });\n`,
+  "tests/shop/logout.spec.js": `import { test } from "../../support/index.js";\ntest("signs out", async ({ loginPage }) => { await loginPage.signIn(); });\n`,
+}, [/async \(\{ ordersPage \}\) =>/, /from "\.\.\/(?:\.\.\/)?support\/index\.js"/, /^export class OrdersPage/m, /register ordersPage in support\/base-test\.js.*import \{ OrdersPage \}/], /const orders = new|export default/);
+followsDelivery("page objects held by one fixture", {
+  "pages/loginPage.js": LOGIN_PAGE,
+  "support/base-test.js": `import { test as base } from "@playwright/test";\nimport { LoginPage } from "../pages/loginPage.js";\n// Every page object.\nconst screens = {\n  loginPage: LoginPage,\n};\nexport const test = base.extend({ ui: async ({ page }, use) => { await use(build(screens, page)); } });\n`,
+  "tests/login.spec.js": `import { test } from "../support/base-test.js";\ntest("signs in", async ({ ui }) => { await ui.loginPage.signIn(); });\n`,
+}, [/async \(\{ ui \}\) =>/, /await ui\.ordersPage\.create\("first"\);/, /add `ordersPage: OrdersPage,` to screens/], /const orders = new|\{ ordersPage \}\)/);
+followsDelivery("page objects built in the spec", {
+  "pages/loginPage.js": LOGIN_PAGE,
+  "tests/login.spec.js": `import { test } from "@playwright/test";\nimport { LoginPage } from "../pages/loginPage.js";\ntest("signs in", async ({ page }) => { const login = new LoginPage(page); await login.signIn(); });\n`,
+}, [/const orders = new OrdersPage\(page\);/, /import \{ OrdersPage \} from "\.\.\/pages\/ordersPage\.js"/], /\.extend|register/);
+
 scaffoldInto("js");
 scaffoldInto("ts");
+followsRoles();
 scaffoldInto("js", "ts");
 scaffoldInto("ts", "js");
 pinSurvives("js", "ts");
 pinSurvives("ts", "js");
 
 if (problems.length === 0) {
-  console.log("check-scaffold: ok (js and ts output pass the invariants, detected or chosen, and the choice survives a re-run)");
+  console.log("check-scaffold: ok (js and ts output pass the invariants, locate and use fixtures as the suite does, and a chosen language survives a re-run)");
   process.exit(0);
 }
 console.error(`check-scaffold: ${problems.length} problem(s)\n`);

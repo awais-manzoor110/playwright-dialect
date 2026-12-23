@@ -5,6 +5,11 @@ file reports — `id` by default, `pwid` where `id` is unavailable or owned by s
 Never mix two attributes in one codebase; see `<kit>/adapters/test-attribute.md` for choosing
 one and wiring it into `playwright.config`.
 
+**If the dialect file says "role and label"**, write `getByRole("button", { name: "Save" })` and
+`getByLabel("Name")`, inside page objects like any other locator. The accessible name is what makes
+one unique, so a control without a name needs `ATTR`, and so do rows that share one. The rest of
+this file is about that attribute.
+
 ## Naming scheme
 
 | Case | Pattern | Example |

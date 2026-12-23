@@ -9,6 +9,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   checks:
     runs-on: ubuntu-latest
@@ -20,6 +23,8 @@ jobs:
         node: [18, 20, 22, 24]
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ matrix.node }}
@@ -27,8 +32,8 @@ jobs:
       - name: Drift lints (docs, rules, fixtures and scripts still describe each other)
         run: node checks/check-drift.js
 
-      - name: Known-good fixture must pass
-        run: node checks/check-specs.js examples/clean
+      - name: Known-good fixtures must pass
+        run: node checks/check-specs.js examples/clean examples/flow
 
       - name: Known-bad fixture must fail on exactly its annotated rules
         run: node checks/check-violations.js
@@ -42,15 +47,11 @@ jobs:
       - name: Detector reads a dialect that is not the default one
         run: node checks/check-detect.js
 
-      - name: Pre-write hook blocks a violating write
-        run: |
-          set -euo pipefail
-          payload='{"tool_name":"Write","tool_input":{"file_path":"tests/x.spec.ts","content":"import { test } from \"@playwright/test\";\ntest(\"t\", async ({ page }) => { await page.waitForTimeout(1); });\n"}}'
-          if printf '%s' "$payload" | node hooks/pre-write.js; then
-            echo "hook allowed a hard wait — it must exit 2" >&2
-            exit 1
-          fi
-          echo "hook correctly refused the write"
+      - name: Verifier tells a test that proves something from one that does not
+        run: node checks/check-verify.js
+
+      - name: Installed hook, CI command and copied tools all run
+        run: node checks/check-install.js
 
       - name: No stray .mjs, no dependencies
         run: |

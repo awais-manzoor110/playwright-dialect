@@ -3,26 +3,7 @@
 // no locator-returning methods, no boolean-flag parameters, no hard waits.
 import { expect } from "@playwright/test";
 
-const TIMEOUT_MS = 10_000;
-
-/**
- * @param {import("@playwright/test").Locator} locator
- * @param {"Visible" | "Hidden"} state
- */
-async function expectVisibilityState(locator, state, timeout = TIMEOUT_MS) {
-  switch (state) {
-    case "Visible":
-      await expect(locator).toBeVisible({ timeout });
-      break;
-    case "Hidden":
-      await expect(locator).toBeHidden({ timeout });
-      break;
-    default:
-      throw new Error(`Invalid visibility state: ${state}. Use "Visible" or "Hidden".`);
-  }
-}
-
-class TodoListPage {
+export default class TodoListPage {
   /** @param {import("@playwright/test").Page} page */
   constructor(page) {
     this.page = page;
@@ -71,23 +52,18 @@ class TodoListPage {
   }
 
   /**
-   * Conditional-retry: this detail button toggles, so a swallowed click must not be blindly
-   * re-sent. See references/page-objects.md.
-   * @param {"Open" | "Close"} action
+   * Conditional-retry: this button toggles, so a swallowed click must not be blindly re-sent.
+   * See references/page-objects.md.
    * @param {string} todoId
+   * @param {"shown" | "hidden"} state
    */
-  async clickTodoDetailButton(action, todoId) {
-    if (!["Open", "Close"].includes(action)) {
-      throw new Error(`Invalid action: ${action}. Use "Open" or "Close".`);
-    }
+  async switchDetail(todoId, state) {
     const panel = this.#detailPanel(todoId);
-    const shouldBeOpen = action === "Open";
+    const visible = state === "shown";
     await expect(async () => {
-      if ((await panel.isVisible()) !== shouldBeOpen) {
-        await this.page.locator(`#todo-detail-${shouldBeOpen ? "open" : "close"}-${todoId}`).click();
-      }
-      await expectVisibilityState(panel, shouldBeOpen ? "Visible" : "Hidden", 3_000);
-    }).toPass({ timeout: TIMEOUT_MS });
+      if ((await panel.isVisible()) !== visible) await this.page.locator(`#todo-detail-toggle-${todoId}`).click();
+      await expect(panel).toBeVisible({ visible, timeout: 3_000 });
+    }).toPass({ timeout: 10_000 });
   }
 
   // ---- query ---------------------------------------------------------------
@@ -110,9 +86,9 @@ class TodoListPage {
 
   // ---- assertions ----------------------------------------------------------
 
-  /** @param {"Visible" | "Hidden"} state @param {string} todoId */
-  async expectTodoDetailVisibility(state, todoId) {
-    await expectVisibilityState(this.#detailPanel(todoId), state);
+  /** @param {string} todoId @param {"shown" | "hidden"} state */
+  async expectDetail(todoId, state) {
+    await expect(this.#detailPanel(todoId)).toBeVisible({ visible: state === "shown" });
   }
 
   /** @param {string[]} expectedTexts top to bottom */
@@ -125,5 +101,3 @@ class TodoListPage {
     await expect(this.page.locator("#todo-remaining-count")).toHaveText(String(expectedCount));
   }
 }
-
-export default TodoListPage;

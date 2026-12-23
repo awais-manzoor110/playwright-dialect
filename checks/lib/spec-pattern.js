@@ -24,6 +24,7 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { withoutComments } from "./tokenize.js";
 
 /** Playwright's own default, kept as the documented source of the fallback below. */
 export const DEFAULT_TEST_MATCH = "**/*.@(spec|test).?(c|m)[jt]s?(x)";
@@ -200,7 +201,7 @@ export function parseTestMatch(text) {
  */
 export function specMatcher(configText) {
   const { globs, regexes, ignored } = configText
-    ? parseTestMatch(configText)
+    ? parseTestMatch(withoutComments(configText))
     : { globs: [], regexes: [], ignored: [] };
   const compiled = globs.map(globToRegExp);
   return {

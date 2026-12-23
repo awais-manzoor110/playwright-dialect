@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Generates a first spec and page object IN THE PROJECT'S OWN DIALECT — its language, its
-// directories, its filename style, its method-name suffix, its locator attribute, its import
-// barrel, its tag and test-id conventions, and any hook every one of its specs carries.
+// directories, its filename style, its method-name suffix, its way of locating elements, its fixtures,
+// its import barrel, its tag and test-id conventions, and any hook every one of its specs carries.
 //
 // This is deliberately not a shipped example file. A static template can only ever be written in
 // one project's dialect, which is the problem this kit exists to solve.
@@ -14,9 +14,11 @@
 // project's conventions file wins, and failing that the one its existing specs use.
 
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
-import { dirname, join, relative as relativePath } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, relative as relativePath, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { withoutComments } from "./lib/tokenize.js";
+import { leadsOutside } from "./lib/walk.js";
 
 const KIT = dirname(dirname(fileURLToPath(import.meta.url)));
 const argv = process.argv.slice(2);
@@ -35,6 +37,12 @@ function valueOf(name) {
 const languageValue = valueOf("language");
 const languageArg = argv.includes("--ts") ? "ts" : argv.includes("--js") ? "js" : languageValue;
 const [root = ".", rawFeature = "Example"] = argv.filter((a, i) => !a.startsWith("--") && !consumedIndexes.has(i));
+
+// It becomes a class name and a file name, so nothing else may be in it.
+if (!/^[A-Za-z][\w -]*$/.test(rawFeature)) {
+  console.error(`scaffold: "${rawFeature}" cannot be a feature name. Use letters, digits, spaces, - and _, such as Orders.`);
+  process.exit(1);
+}
 
 // Passing no --language is not the same as passing the detected one: it lets the pin in the
 // project's conventions file decide, which is how a setup-time choice keeps applying.
@@ -58,6 +66,22 @@ const attr = d.attribute;
 /** A locator for a keyed element, written in whichever attribute the project uses. */
 const keyed = (thing, key) => (attr === "id" ? `\`#${kebab}-${thing}-\${${key}}\`` : `\`[${attr}="${kebab}-${thing}-\${${key}}"]\``);
 const plain = (thing) => (attr === "id" ? `"#${kebab}-${thing}"` : `'[${attr}="${kebab}-${thing}"]'`);
+/** The calls that find each element, by role and label or by attribute, as the suite does. */
+const find = d.locateBy === "role"
+  ? {
+      row: 'getByRole("row", { name: key })',
+      rowLabel: 'getByRole("row", { name: key }).getByRole("rowheader")',
+      input: 'getByLabel("Name")',
+      submit: 'getByRole("button", { name: "Create" })',
+      remove: 'getByRole("button", { name: "Remove" })',
+    }
+  : {
+      row: `locator(${keyed("row", "key")})`,
+      rowLabel: `locator(${keyed("row-label", "key")})`,
+      input: `locator(${plain("new-input")})`,
+      submit: `locator(${plain("new-submit-button")})`,
+      remove: `locator(${plain("row-remove-button")})`,
+    };
 
 const poName = { dotted: `${kebab}.page`, kebab: `${kebab}-page`, camel: `${camel}${d.pageObjectClassSuffix || "Page"}` }[d.pageObjectFileStyle];
 const specName = { dotted: `${kebab}`, kebab: `${kebab}`, camel: `${camel}` }[d.specFileStyle];
@@ -67,19 +91,44 @@ const specPath = join(d.specDir, `${specName}.${d.specInfix}${d.specExtension}`)
 const testId = d.testIdPattern ? `${d.testIdPattern.replace(/#/g, "0")} ` : "";
 const titleTag = d.tag && d.tagStyle?.includes("title") ? ` ${d.tag}` : "";
 const optionTag = d.tag && !d.tagStyle?.includes("title") ? `, { tag: ["${d.tag}"] }` : "";
-const usesFixtures = d.fixtures.length > 0 && d.importFrom !== "@playwright/test";
-const fixtureName = usesFixtures ? (d.fixtures.find((f) => f.toLowerCase().includes(camel.toLowerCase())) ?? `${camel}Page`) : "page";
+const usesFixtures = d.pageObjectsBy === "fixture";
+const fixtureName = `${camel}${d.pageObjectClassSuffix || "Page"}`;
+const asked = !usesFixtures ? "page" : (d.pageObjectHolder ?? fixtureName);
+const subject = !usesFixtures ? camel : d.pageObjectHolder ? `${d.pageObjectHolder}.${fixtureName}` : fixtureName;
 const hooks = (d.projectWideHooks ?? []).map((h) => h.replace(/^beforeEach:\s*/, "").replace(/\s+—.*$/, ""));
 
-/** Re-anchor a project-root-relative module path to the directory the new spec will live in. */
-const fromSpec = (targetRootRelative) => {
-  const rel = relativePath(dirname(specPath), targetRootRelative).split(/[\\/]/).join("/");
+/** How `from` imports `target`, both relative to the project's root. */
+const between = (from, target) => {
+  const rel = relativePath(dirname(resolve(root, from)), resolve(root, target)).split(/[\\/]/).join("/");
   return rel.startsWith(".") ? rel : `./${rel}`;
 };
-const barrel = d.importFromRoot ? fromSpec(d.importFromRoot) : d.importFrom;
-const specImport = usesFixtures
-  ? `import { test } from "${barrel}";`
-  : `import { test } from "@playwright/test";\nimport ${className} from "${fromSpec(join(d.pageObjectDir, poName))}${ts ? "" : d.specExtension}";`;
+/** TypeScript leaves the extension out, an ES module in JavaScript needs it. */
+const modulePath = (path) => (ts ? path.replace(/\.[cm]?[jt]sx?$/, "") : path);
+const entryFor = (from) => (d.importFromRoot ? between(from, d.importFromRoot) : d.importFrom);
+const importPageObject = (from) =>
+  `import ${d.pageObjectExport === "named" ? `{ ${className} }` : className} from "${between(from, modulePath(poPath))}";`;
+
+// The file that hands page objects to the specs. A suite's own is never edited: how it registers them,
+// one by one or from a table, is its business, so the line to add is printed instead.
+const fixturePath = d.fixtureFile ?? join(dirname(d.pageObjectDir), "fixtures", `base-test${d.specExtension}`);
+const fixtureSource = existsSync(join(root, fixturePath)) ? readFileSync(join(root, fixturePath), "utf8") : null;
+const register = `${fixtureName}: async ({ page }, use) => {
+    await use(new ${className}(page));
+  },`;
+/** A table of page objects, `const screens = { cartPage: CartPage, … }`, that the fixtures are made from. */
+const table = withoutComments(fixtureSource ?? "").match(/\bconst\s+(\w+)[^={]*=\s*\{\s*(?:\w+\s*:\s*[A-Z]\w*\s*,\s*)*\w+\s*:\s*[A-Z]\w*\s*,?\s*\}/)?.[1];
+const fixtureType = `{ ${fixtureName}: ${className} }`;
+const fixtureFile = `import { test as base } from "${entryFor(fixturePath)}";
+${importPageObject(fixturePath)}
+
+${ts ? "" : `/** @type {ReturnType<typeof base.extend<${fixtureType}>>} */\n`}export const test = base.extend${ts ? `<${fixtureType}>` : ""}({
+  ${register}
+});
+`;
+
+// Specs keep the entry point they have. Only a suite on plain Playwright moves to the fixture file.
+const specEntry = usesFixtures && (d.importFrom === "@playwright/test" || fixtureSource === null) ? between(specPath, modulePath(fixturePath)) : entryFor(specPath);
+const specImport = `import { test } from "${specEntry}";${usesFixtures ? "" : `\n${importPageObject(specPath)}`}`;
 
 const hookBlock = hooks.length
   ? `\n  test.beforeEach(async ({ ${[...new Set(hooks.map((h) => h.split(".")[0]))].join(", ")} }) => {\n${hooks.map((h) => `    await ${h};`).join("\n")}\n  });\n`
@@ -88,100 +137,108 @@ const hookBlock = hooks.length
 const spec = `${specImport}
 
 test.describe("${pascal}", () => {${hookBlock}
-  test("${testId}create and remove a row${titleTag}"${optionTag}, async ({ ${fixtureName} }) => {${
+  test("${testId}create and remove a row${titleTag}"${optionTag}, async ({ ${asked} }) => {${
   usesFixtures ? "" : `\n    const ${camel} = new ${className}(page);`
 }
-    await ${usesFixtures ? fixtureName : camel}.${method("create")}("first");
-    await ${usesFixtures ? fixtureName : camel}.${method("expectRowVisibility")}("Visible", "first");
+    await ${subject}.${method("create")}("first");
+    await ${subject}.${method("expectListed")}("first");
 
-    await ${usesFixtures ? fixtureName : camel}.${method("remove")}("first");
-    await ${usesFixtures ? fixtureName : camel}.${method("expectRowVisibility")}("Hidden", "first");
+    await ${subject}.${method("remove")}("first");
+    await ${subject}.${method("expectGone")}("first");
   });
 });
 `;
 
+const exported = d.pageObjectExport === "named" ? "export" : "export default";
 const pageObject = ts
   ? `import { expect, type Locator, type Page } from "@playwright/test";
 
-const TIMEOUT_MS = 10_000;
-
-export default class ${className} {
+${exported} class ${className} {
   constructor(private readonly page: Page) {}
 
   /** Internal: one selector, shared by the methods below. Never exposed to a spec. */
   private row(key: string): Locator {
-    return this.page.locator(${keyed("row", "key")});
+    return this.page.${find.row};
   }
 
   async ${method("create")}(name: string): Promise<void> {
-    await this.page.locator(${plain("new-input")}).fill(name);
-    await this.page.locator(${plain("new-submit-button")}).click();
+    await this.page.${find.input}.fill(name);
+    await this.page.${find.submit}.click();
   }
 
   async ${method("remove")}(key: string): Promise<void> {
-    await this.row(key).locator(${plain("row-remove-button")}).click();
+    await this.row(key).${find.remove}.click();
   }
 
   async ${method("getRowLabel")}(key: string): Promise<string | null> {
-    return this.page.locator(${keyed("row-label", "key")}).textContent();
+    return this.page.${find.rowLabel}.textContent();
   }
 
-  async ${method("expectRowVisibility")}(state: "Visible" | "Hidden", key: string): Promise<void> {
-    const row = this.row(key);
-    if (state === "Visible") await expect(row).toBeVisible({ timeout: TIMEOUT_MS });
-    else await expect(row).toBeHidden({ timeout: TIMEOUT_MS });
+  async ${method("expectListed")}(key: string): Promise<void> {
+    await expect(this.row(key)).toBeVisible();
+  }
+
+  async ${method("expectGone")}(key: string): Promise<void> {
+    await expect(this.row(key)).toBeHidden();
   }
 }
 `
   : `import { expect } from "@playwright/test";
 
-const TIMEOUT_MS = 10_000;
-
-class ${className} {
+${exported} class ${className} {
   /** @param {import("@playwright/test").Page} page */
   constructor(page) {
     this.page = page;
   }
 
-  // Internal: one selector, shared by the methods below. Never exposed to a spec.
-  /** @param {string} key */
+  /**
+   * Internal: one selector, shared by the methods below. Never exposed to a spec.
+   * @param {string} key
+   */
   #row(key) {
-    return this.page.locator(${keyed("row", "key")});
+    return this.page.${find.row};
   }
 
   /** @param {string} name */
   async ${method("create")}(name) {
-    await this.page.locator(${plain("new-input")}).fill(name);
-    await this.page.locator(${plain("new-submit-button")}).click();
+    await this.page.${find.input}.fill(name);
+    await this.page.${find.submit}.click();
   }
 
   /** @param {string} key */
   async ${method("remove")}(key) {
-    await this.#row(key).locator(${plain("row-remove-button")}).click();
+    await this.#row(key).${find.remove}.click();
   }
 
   /** @param {string} key @returns {Promise<string | null>} */
   async ${method("getRowLabel")}(key) {
-    return this.page.locator(${keyed("row-label", "key")}).textContent();
+    return this.page.${find.rowLabel}.textContent();
   }
 
-  /** @param {"Visible" | "Hidden"} state @param {string} key */
-  async ${method("expectRowVisibility")}(state, key) {
-    const row = this.#row(key);
-    if (state === "Visible") await expect(row).toBeVisible({ timeout: TIMEOUT_MS });
-    else await expect(row).toBeHidden({ timeout: TIMEOUT_MS });
+  /** @param {string} key */
+  async ${method("expectListed")}(key) {
+    await expect(this.#row(key)).toBeVisible();
+  }
+
+  /** @param {string} key */
+  async ${method("expectGone")}(key) {
+    await expect(this.#row(key)).toBeHidden();
   }
 }
-
-export default ${className};
 `;
 
 const files = [
   { path: join(root, poPath), body: pageObject },
+  ...(usesFixtures && fixtureSource === null ? [{ path: join(root, fixturePath), body: fixtureFile }] : []),
   { path: join(root, specPath), body: spec },
 ];
 
-console.log(`scaffold: ${pascal} in this project's dialect — ${d.language.toUpperCase()}, attribute \`${attr}\`${suffix ? `, method suffix \`${suffix}\`` : ", no method suffix"}${hooks.length ? `, ${hooks.length} project-wide hook(s)` : ""}\n`);
+console.log(`scaffold: ${pascal} in this project's dialect — ${d.language.toUpperCase()}, ${d.locateBy === "role" ? "role and label locators" : `attribute \`${attr}\``}${suffix ? `, method suffix \`${suffix}\`` : ", no method suffix"}${hooks.length ? `, ${hooks.length} project-wide hook(s)` : ""}\n`);
+const outside = write && files.find((file) => leadsOutside(root, file.path));
+if (outside) {
+  console.error(`scaffold: ${outside.path} is outside this repository, so nothing was written.`);
+  process.exit(1);
+}
 for (const file of files) {
   if (!write) {
     console.log(`──── ${file.path} ────`);
@@ -195,5 +252,9 @@ for (const file of files) {
   mkdirSync(dirname(file.path), { recursive: true });
   writeFileSync(file.path, file.body, "utf8");
   console.log(`  wrote: ${file.path}`);
+}
+if (usesFixtures && fixtureSource !== null && !new RegExp(`\\b${fixtureName}\\b`).test(fixtureSource)) {
+  const entry = table ? `add \`${fixtureName}: ${className},\` to ${table}` : `add \`${register.replace(/\s+/g, " ")}\`, or however the others are registered`;
+  console.log(`  register ${fixtureName} in ${fixturePath}, or the new spec cannot run: ${entry}, and import it with \`${importPageObject(fixturePath)}\``);
 }
 if (!write) console.log("Re-run with --write to create these files.");

@@ -6,18 +6,21 @@
   "type": "module",
   "private": false,
   "license": "MIT",
+  "bin": "init.js",
   "engines": {
     "node": ">=18"
   },
   "scripts": {
     "check": "node checks/check-specs.js",
-    "check:clean": "node checks/check-specs.js examples/clean",
+    "check:clean": "node checks/check-specs.js examples/clean examples/flow",
     "check:violations": "node checks/check-violations.js",
     "check:drift": "node checks/check-drift.js",
     "detect": "node checks/detect-conventions.js",
-    "test": "node checks/check-drift.js && node checks/check-specs.js examples/clean && node checks/check-violations.js && node checks/check-scaffold.js && node checks/check-detect.js",
+    "test": "node checks/check-drift.js && node checks/check-specs.js examples/clean examples/flow && node checks/check-violations.js && node checks/check-scaffold.js && node checks/check-detect.js && node checks/check-install.js && node checks/check-verify.js",
     "check:scaffold": "node checks/check-scaffold.js",
-    "check:detect": "node checks/check-detect.js"
+    "check:detect": "node checks/check-detect.js",
+    "check:install": "node checks/check-install.js",
+    "check:verify": "node checks/check-verify.js"
   },
   "dependencies": {},
   "devDependencies": {}

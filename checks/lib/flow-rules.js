@@ -1,0 +1,419 @@
+// What verify-flow.js decides, kept apart from how it drives Playwright so that
+// check-verify.js can assert it without a browser.
+
+import { randomUUID } from "node:crypto";
+
+/** Requests that are rarely the point of a flow. Only skipped when nobody named the request. */
+const INCIDENTAL =
+  /[/_.-](log-?in|log-?out|sign-?in|sign-?out|auth|oauth2?|sessions?|tokens?|csrf|search|analytics|telemetry|metrics|track(ing)?|heartbeat)([/_.\s-]|$)/i;
+const UUID = /^[\da-f]{8}-([\da-f]{4}-){3}[\da-f]{12}$/i;
+/** Trackers get nothing from a verifier. They are cut off without a word, wherever they live. */
+export const TELEMETRY = /google-analytics|googletagmanager|sentry|segment\.(io|com)|posthog|datadog|newrelic|hotjar|[/_.-](analytics|telemetry|metrics|collect|track(ing)?|envelope|beacon|heartbeat)([/_.?-]|$)/i;
+/** Headers that describe one particular reply, or would put the page in another run's session. */
+const NOT_REPLAYED = /^(set-cookie|date|age|expires|etag|last-modified|connection|keep-alive|transfer-encoding|content-(length|encoding))$/;
+
+/** Order numbers, uuids, slugs with a counter: values that differ from one run to the next. */
+const looksGenerated = (text) => /^\d+$/.test(text) || (text.length >= 6 && /\d/.test(text));
+
+const parse = (text) => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+};
+
+/** `POST /api/orders/8f3a21c7`, `/api/orders/:orderId` and `/api/orders/{id}` are the same request. */
+export const normalise = (key) => key.replace(/(?<=\/)[^/\s]+/g, (part) => (/^[:{[]/.test(part) || looksGenerated(part) ? ":id" : part));
+
+/**
+ * The verifier writes to whatever it is pointed at, so it only trusts an address that cannot be
+ * anyone's live app: this machine. Companies run production on private networks too.
+ * @param {string} url @param {string[]} [allowed] hosts someone vouched for
+ */
+export function isTestHost(url, allowed = []) {
+  if (!/^https?:/.test(url)) return true; // about:blank, data:, file:
+  const { hostname } = new URL(url);
+  return allowed.includes(hostname) || /^127\.[\d.]+$|^\[::1\]$|^host\.docker\.internal$|(?:^|\.)(?:localhost|test)$/.test(hostname);
+}
+
+/**
+ * Names a request the way a person would, or returns null for anything that is not app data.
+ * `save` is null when a GraphQL call does not carry its query text, so nobody can tell; `page` marks
+ * a page load, which only counts when someone names it.
+ * @param {{ method: string, url: string, type: string, body: string | null }} request
+ * @returns {{ key: string, save: boolean | null, page: boolean } | null}
+ */
+export function nameRequest({ method, url, type, body }) {
+  let save = !/^(GET|HEAD|OPTIONS)$/.test(method);
+  const page = type === "document";
+  if (type !== "fetch" && type !== "xhr" && !page) return null;
+  const key = normalise(`${method} ${new URL(url).pathname}`);
+  const operations = [parse(body)].flat().filter((o) => typeof (o?.query ?? o?.operationName) === "string");
+  if (!save || operations.length === 0) return { key, save, page };
+  // GraphQL sends reads and saves to one address, so the operation has to be part of the name.
+  const names = operations.map((o) => o.operationName ?? o.query?.match(/\b(?:mutation|query)\s+(\w+)/)?.[1]);
+  save = operations.every((o) => o.query) ? operations.some((o) => /^\s*mutation\b/m.test(o.query)) : null;
+  return { key: [key, ...names.filter(Boolean)].join(" "), save, page };
+}
+
+/**
+ * Is this the request that was named? A query in the name has to match as well, because some apps
+ * tell a save from a ping by nothing else: `POST /ajax.php?action=save`.
+ * @param {{ key: string, path: string }} request @param {string} named
+ */
+export function isNamed(request, named) {
+  const [, before, query = "", after] = /^([^?]*)(?:\?(\S*))?(.*)$/.exec(named);
+  const sent = new URLSearchParams(request.path.split("?")[1]);
+  return request.key === before + after && [...new URLSearchParams(query)].every(([name, value]) => sent.getAll(name).includes(value));
+}
+
+/** Null, for a request the app never answered, is not success either. */
+const succeeded = (request) => request.status >= 200 && request.status < 400;
+
+/** The app said no, or the test had a mock say so. A mock that cuts the line leaves no status. */
+export const wasRefused = (request) => request.status >= 400 || (request.status === null && request.handledBy === "mock");
+
+/** Sent to the app itself, and not known to be beside the point. */
+const isOwn = (request) => !request.foreign && !(request.page && request.save === false) && !INCIDENTAL.test(request.key);
+
+/** The browser is sent elsewhere with a GET. After a 307 or 308 it would send the save again. */
+export const isRedirect = ({ status, headers }) => [301, 302, 303].includes(status) && Boolean(headers?.location);
+
+/**
+ * The request a test stands or falls on: the one that was named or, failing that, the last
+ * successful save, then a refused one, then the last successful read, then anything it sent.
+ * @param {any[]} requests in the order the test made them
+ * @param {string | null} named
+ * @param {string} [mode]
+ */
+export function chooseRequest(requests, named, mode = "") {
+  const last = (test) => requests.findLast(test) ?? null;
+  const wanted = mode === "refused" ? wasRefused : succeeded;
+  if (named) return last((r) => isNamed(r, named) && wanted(r)) ?? last((r) => isNamed(r, named));
+  return (
+    last((r) => r.save && isOwn(r) && succeeded(r)) ??
+    last((r) => r.save && isOwn(r)) ??
+    last((r) => r.save === false && isOwn(r) && succeeded(r)) ??
+    last((r) => r.save)
+  );
+}
+
+/** What the test had sent by the time it made `request`, newest first, so `request` itself is 0. */
+export const sentBy = (requests, request) =>
+  requests
+    .slice(0, requests.indexOf(request) + 1)
+    .filter((r) => r.save !== false)
+    .map(({ path, body }) => ({ path, body }))
+    .reverse();
+
+/** The same request in each healthy run where it worked and its reply could be recorded. */
+export const repliesTo = ({ key, nth }, runs) =>
+  runs.flatMap(({ requests }) =>
+    requests
+      .filter((r) => r.key === key && r.nth === nth && succeeded(r) && typeof r.reply === "string")
+      .map((r) => ({ status: r.status, headers: r.headers, reply: r.reply, sent: sentBy(requests, r) })),
+  );
+
+/** Every value in those requests, by where it was sent: `0.body.customer.name` → `ava-41`. */
+function inputs(sent) {
+  const found = new Map();
+  const visit = (value, at) => {
+    if (value !== null && typeof value === "object") for (const [k, v] of Object.entries(value)) visit(v, `${at}.${k}`);
+    else found.set(at, String(value));
+  };
+  const upload = /name="([^"]+)"\r\n\r\n([^\r]*)\r\n/g; // the typed fields of a form that also carries a file
+  sent.forEach(({ path, body }, i) => {
+    visit(path.split(/[/?&=]/), `${i}.path`); // where the id is of a record being edited
+    const text = body ?? "";
+    visit(parse(text) ?? Object.fromEntries([...new URLSearchParams(text), ...[...text.matchAll(upload)].map(([, k, v]) => [k, v])]), `${i}.body`);
+  });
+  return found;
+}
+
+/** A value of the same shape that belongs to nothing. */
+function invent(piece) {
+  // A time or an amount is not an identity, and a malformed one would break the page instead.
+  if (/^\d{4}-\d\d-\d\d|^-?\d+\.\d+$/.test(piece)) return piece;
+  if (UUID.test(piece)) return randomUUID();
+  if (/^\d+$/.test(piece)) return String(BigInt(piece) + 7_000_000n).padStart(piece.length, "0");
+  return /\d/.test(piece) ? piece.replace(/\d/g, (d) => String((Number(d) + 5) % 10)) : [...piece].reverse().join("");
+}
+
+/**
+ * A reply that says "saved" about a record that does not exist.
+ *
+ * Replaying a healthy reply is not enough: it names a real record, which a test sharing an
+ * account would then find, and it echoes what that other run typed in. Two healthy runs show
+ * which is which. Parts equal in both are fixed and stay; parts the test sent itself are taken
+ * from the current run; whatever still differs was made up by the app, and is invented anew.
+ *
+ * ponytail: an amount worked out from random input (quantity × price) comes out as it was in the
+ * other run, so the test goes red for that. Compare amounts by field if random quantities get common.
+ * @param {{ status: number, headers: Record<string, string>, reply: string, sent: any[] }[]} runs
+ * @param {{ path: string, body: string | null }[]} sentNow
+ * @returns {{ status: number, headers: Record<string, string>, body: string }}
+ */
+export function unsavedReply([first, second], sentNow) {
+  const now = inputs(sentNow);
+  const [typedFirst, typedSecond] = [inputs(first.sent), inputs(second.sent)];
+  const swapped = new Map();
+
+  /** Splits a text into words, after putting this run's names and titles where that run's were. */
+  const words = (text, typed) =>
+    [...typed]
+      .filter(([at, value]) => value.length > 2 && !/^\d+$/.test(value) && now.has(at) && now.get(at) !== value)
+      .sort(([, a], [, b]) => b.length - a.length)
+      .reduce((out, [at, value]) => out.replaceAll(value, now.get(at)), text)
+      .split(/(\d{4}-\d\d-\d\dT[\d:.]+|[\w.-]+)/); // odd positions hold the words
+
+  const rewrite = (text, otherText = "") => {
+    const ours = words(text, typedFirst);
+    const theirs = words(otherText, typedSecond);
+    const aligned = ours.length === theirs.length;
+    const known = new Set(theirs); // for replies of different lengths, such as a list that grew
+    return ours
+      .map((word, i) => {
+        if (i % 2 === 0 || (aligned ? word === theirs[i] : known.has(word))) return word;
+        const typed = [...typedFirst].find(([at, value]) => value === word && now.has(at) && (!aligned || typedSecond.get(at) === theirs[i]));
+        if (typed) return now.get(typed[0]);
+        if (!aligned && !looksGenerated(word)) return word;
+        if (!swapped.has(word)) swapped.set(word, invent(word));
+        return swapped.get(word);
+      })
+      .join("");
+  };
+
+  const headers = Object.entries(first.headers).filter(([name]) => !NOT_REPLAYED.test(name));
+  return {
+    status: first.status,
+    headers: Object.fromEntries(headers.map(([name, value]) => [name, rewrite(value, second.headers[name])])),
+    body: rewrite(first.reply, second.reply),
+  };
+}
+
+/**
+ * The reply to a read, with every name and number in it changed. Null when there is nothing to change.
+ * @param {string} text
+ */
+export function wrongReply(text) {
+  const wrong = (value, key = "") => {
+    // One row more, not less: a check that there is anything at all has to stay green.
+    if (Array.isArray(value)) return [...value, ...value.slice(-1)].map((item) => wrong(item));
+    if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, wrong(v, k)]));
+    if (typeof value === "number") return value + 7;
+    if (typeof value === "boolean") return !value;
+    // A date that is none, or a type the client does not know, would break the page instead.
+    if (typeof value !== "string" || key.startsWith("__") || /^\d{4}-\d\d-\d\d/.test(value)) return value;
+    return /\d/.test(value) ? value.replace(/\d/g, (d) => String((Number(d) + 5) % 10)) : [...value].reverse().join("");
+  };
+  const reply = parse(text);
+  const changed = JSON.stringify(wrong(reply));
+  return reply === null || changed === JSON.stringify(reply) ? null : changed;
+}
+
+/**
+ * What the app itself gave a new record, such as its order number: the values that differ between two
+ * healthy replies and were not typed in. That is how the record can be found in a later reply.
+ * @param {any[]} runs @param {string} reply @param {{ path: string, body: string | null }[]} sentNow
+ */
+export function marksOf(runs, reply, sentNow) {
+  const [first, second, now] = [...runs.map((r) => r.reply), reply].map((text) => inputs([{ path: "", body: text }]));
+  const typed = new Set(inputs(sentNow).values());
+  return [...now].filter(([at, value]) => first.get(at) !== second.get(at) && !typed.has(value) && looksGenerated(value) && value !== invent(value)).map(([, value]) => value);
+}
+
+/**
+ * A later reply in which every record that carries one of those marks is there twice, the second time
+ * under a number of its own. Null when it holds no such record.
+ * @param {string} text @param {string[]} marks
+ */
+export function doubledReply(text, marks) {
+  let found = false;
+  const double = (value) => {
+    if (Array.isArray(value)) {
+      return value.flatMap((item) => {
+        const carried = item !== null && typeof item === "object" ? marks.filter((m) => Object.values(item).some((v) => String(v) === m)) : [];
+        if (carried.length === 0) return [double(item)];
+        found = true;
+        return [item, JSON.parse(carried.reduce((out, mark) => out.replaceAll(mark, invent(mark)), JSON.stringify(item)))];
+      });
+    }
+    return value !== null && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, double(v)])) : value;
+  };
+  const doubled = double(parse(text));
+  return found ? JSON.stringify(doubled) : null;
+}
+
+// ---- verdicts -------------------------------------------------------------
+
+const verdict = (kind) => (reason, note = "") => ({ verdict: kind, reason, note });
+export const accept = verdict("accepted");
+export const reject = verdict("rejected");
+export const unproven = verdict("unproven");
+
+/**
+ * A read, a tracker or a save the app refused anyway may be beside the point. When nobody named
+ * it, silence about it is no proof of a bad test.
+ */
+const blame = (request, named) => (named || (request.save !== false && isOwn(request) && succeeded(request)) ? reject : unproven);
+
+/** What can be done to a request, given what it did on a healthy app, and how a report puts it. */
+const FAULTS = {
+  fail: "fails",
+  lose: "only pretends to save",
+  twice: "is saved twice",
+  wrong: "answers with other names and numbers",
+  accept: "is accepted after all",
+};
+
+/** @param {any} request @param {string} [mode] @returns {(keyof typeof FAULTS)[]} */
+export function faultsFor(request, mode = "") {
+  if (wasRefused(request)) return ["accept"];
+  if (!succeeded(request)) return ["fail"];
+  if (request.save === false) return ["fail", "wrong"];
+  return mode === "once" ? ["fail", "lose", "twice"] : ["fail", "lose"];
+}
+
+/** The checks a test makes after the request once it has gone to look again: a reload, another page, another user. */
+function laterChecks(run, request) {
+  const moved = run.moves.find((time) => time > request.at);
+  return moved === undefined ? [] : run.asserts.filter((check) => check.ended >= moved);
+}
+
+/**
+ * First half: what a healthy app shows. Returns a verdict, or the request worth breaking.
+ * @param {any[]} runs one row per healthy run of one test
+ * @param {{ key: string | null, mode?: string, lasts?: boolean }} wanted the request that matters and what
+ *   to expect of it, see flow-contract.js. `lasts` is there when a contract asks for this test: does it
+ *   promise something that can still be found later?
+ * @returns {{ verdict: string, reason: string, note: string, settled?: boolean } | { request: any, replies: any[] }}
+ */
+export function judgeHealthy(runs, { key: named, mode = "", lasts }) {
+  const inContract = lasts !== undefined;
+  const [{ mustFail, requests }] = runs;
+  const skipped = runs.filter((r) => r.status === "skipped").length;
+  if (skipped > 0) return unproven(`It was skipped in ${skipped} of ${runs.length} healthy runs, so it was not checked.`);
+  if (mustFail && runs.some((r) => r.status === "passed")) {
+    return reject("Marked test.fail(), but it passed. The check inside it cannot go red, so it proves nothing in any other test either.");
+  }
+  const bad = runs.filter((r) => !r.ok);
+  if (bad.length === runs.length) {
+    return reject(`It failed all ${runs.length} healthy runs, so either the test is wrong or the app is. ${bad[0].failedAt} ${bad[0].error}`);
+  }
+  if (bad.length > 0) {
+    return reject(
+      `It failed ${bad.length} of ${runs.length} healthy runs, side by side with its own copies. If it passes alone, those copies are fighting over one account or record. ${bad[0].error}`,
+    );
+  }
+  if (mustFail) {
+    const elsewhere = runs.find((r) => !r.checkFailed);
+    return elsewhere
+      ? unproven(`Marked test.fail(), but it never got as far as a failing check: ${elsewhere.error}`)
+      : accept("Marked test.fail(), and its check does fail, so that check is able to go red.");
+  }
+
+  if (inContract && runs[0].checks === 0) return reject("It runs no assertion, so it cannot show what the contract promises. Falling over at a click is not a check.");
+  // The contract said beforehand that there is nothing to break, so this is as far as it gets.
+  if (mode === "none") return { ...unproven("It passes, and needs no request, so nothing can be broken from outside. Read it."), settled: true };
+  if (mode === "never sent") {
+    return runs.some((run) => run.requests.some((r) => isNamed(r, named)))
+      ? reject(`${named} was sent, and the point is that it never is.`)
+      : { ...unproven(`It passes, and ${named} was never sent, as it should be. That leaves nothing to break, so read it.`), settled: true };
+  }
+  const request = chooseRequest(requests, named, mode);
+  if (request === null) {
+    const sent = [...new Set(requests.filter((r) => !r.page || r.save).map((r) => r.key))].join(", ");
+    return unproven(
+      `The page never sent ${named ?? "anything that looks like a step in a flow"}, so there was nothing to break.${sent && ` It did send ${sent}.`}`,
+    );
+  }
+  if (mode === "read-only") request.save = false;
+  if (inContract && mode !== "refused" && wasRefused(request)) {
+    return reject(`${request.key} was refused (${request.status ?? "by a mock"}), while the contract expects it to work. If the refusal is the point, the contract has to say (refused).`);
+  }
+  if (request.save !== false || wasRefused(request)) request.later = laterChecks(runs[0], request).map((check) => check.at);
+  if (lasts && request.later?.length === 0) {
+    return reject(`It never looks again after ${request.key}: no reload, other page or other user before its last check. So what the contract says under **Lasts** is not tested.`);
+  }
+  if (wasRefused(request)) return { request, replies: [] }; // whoever refused it, what matters is what the page makes of that
+  if (mode === "refused") {
+    return reject(`The app accepted ${request.key}, which it should have refused. Either the test never gets it refused, or the app has a bug.`);
+  }
+  if (request.handledBy === "mock" && succeeded(request)) {
+    return blame(request, named)(`${request.key} is answered by a mock, so the app never had to handle it.`);
+  }
+  if (request.handledBy !== "app") {
+    return unproven(`The test intercepts ${request.key} itself, which leaves nothing here to break.`);
+  }
+  const replies = repliesTo(request, runs);
+  if (faultsFor(request).includes("lose") && replies.length < 2) {
+    return unproven(`The reply to ${request.key} could not be recorded, so a lost save could not be imitated. ${request.trouble ?? "If this was not Chromium, try it there."}`);
+  }
+  return { request, replies };
+}
+
+/**
+ * Second half: what happened when that request was broken. `runs` hold the fault's index in
+ * `repeat`, and `broke` once the fault was really applied.
+ * @param {any} request @param {any[]} runs @param {{ key: string | null, mode?: string }} wanted
+ */
+export function judgeBroken(request, runs, { key: named, mode = "" }) {
+  const { key } = request;
+  const assumed = named ? "" : ` ${key} was assumed to be the request that matters; name another with --request.`;
+  const seen = {};
+  const notes = [];
+  for (const [index, fault] of faultsFor(request, mode).entries()) {
+    const tries = runs.filter((r) => r.repeat === index && r.broke && ["passed", "failed", "timedOut"].includes(r.status));
+    if (tries.length === 0) {
+      if (fault === "wrong") continue; // not JSON, or nothing in it: that it can fail is all there is to show
+      if (runs.some((r) => r.repeat === index && r.turnedAway)) {
+        notes.push(`The app turns a second copy of ${key} away itself, and no list the page read later held the record, so nothing shows whether the test would notice two. Make sure it counts them.`);
+        continue;
+      }
+      return unproven(
+        `${key} was not sent again when the test was re-run, so it could not be broken.${assumed}`,
+      );
+    }
+    [seen[fault]] = tries;
+    const green = tries.find((r) => r.status === "passed");
+    if (!green) continue;
+    if (green.doubt) return unproven(`${green.doubt} The test stayed green, which may be right.`);
+    const silent = green.checks === 0 ? " It runs no assertion at all." : "";
+    return blame(request, named)(
+      {
+        fail: `${key} failed with a 500 and the test stayed green.`,
+        lose: `${key} answered as if it had saved, but saved nothing, and the test stayed green.`,
+        twice: `${key} was saved twice and the test stayed green.`,
+        wrong: `${key} answered with other names and numbers, and the test stayed green.`,
+        accept: `${key} was accepted instead of refused, and the test stayed green.`,
+      }[fault] +
+        silent +
+        (/\bnot\b|toBeHidden|toBeEmpty/.test(green.lastCheck) ? ABSENCE : "") +
+        ({
+          lose: ` Either it never looks where the result is kept (after a reload, or as the next person who needs it), or it finds what an earlier run left there. If the request only reads or calculates, name it as "${key} (read-only)".`,
+          twice: " Count the records it leaves behind.",
+          wrong: " Check what the page shows, not only that it shows something.",
+        }[fault] ?? "") +
+        assumed,
+    );
+  }
+  const { fail, lose, accept: accepted } = seen;
+  // The first red check ends a test, so what comes after it has not been seen to notice anything.
+  const cutShort = [lose ?? accepted].find((run) => run && request.later?.length > 0 && !run.requests.some((r) => isNamed(r, named ?? key) && laterChecks(run, r).length > 0));
+  if (cutShort) {
+    notes.push(`It went red at ${cutShort.failedAt || "an earlier step"}, before it looked again, so these later checks were not seen to fail: ${[...new Set(request.later)].join(", ")}. Read them.`);
+  }
+  if (request.page && request.save === false) notes.push(`${key} is a page the server writes, so only a page that fails could be imitated, not one with wrong contents.`);
+  // The message after a redirect is the server's own, so a lost save goes without it.
+  if (lose && isRedirect(request) && lose.checks <= fail.checks) {
+    notes.push(`The app answers ${key} with a redirect, so a "saved" message comes from the server and was missing too. Make sure the test checks the saved record, not only that message.`);
+  }
+  return accept(`Goes red when ${key} ${Object.keys(seen).map((fault) => FAULTS[fault]).join(", and when it ")}.`, notes.join(" "));
+}
+
+const ABSENCE = " A check that something is absent also passes on an empty page. Give the same user something that has to be there, check that first, and then that the other is not.";
+
+/** What breaking a save cannot show. A read that was broken has shown it: something had to be there. */
+export const absenceNote = (row, request) =>
+  /\bnot\b|toBeHidden|toBeEmpty/.test(row.lastCheck) && request?.save !== false ? `It ends by checking that something is absent.${ABSENCE}` : "";
