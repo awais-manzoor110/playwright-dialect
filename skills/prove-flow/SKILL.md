@@ -49,7 +49,8 @@ Follow the `playwright-authoring` skill, one test per scenario, with the scenari
 Write them for the contract, not for the script that will judge them: do not read `verify-flow.js` or its `lib`.
 After the step that matters, check what the page says, then go and look again as **Lasts** says, and check there.
 Put every value that **See** and **Lasts** state in an assertion, the whole message included: a missing one costs another round.
-Use `<kit>/checks/check-specs.js`, then run the new tests once, and after a fix only those that failed. Leave the number of workers to the
+Use `<kit>/checks/check-specs.js`, then run the new tests once with `node <kit>/checks/verify-flow.js --run --contract <path> <options>`,
+and after a fix only those that failed or use what you changed, each with `--scenario "<title>"`. It is a normal run, and what it keeps saves the verifier one. Leave the number of workers to the
 project's config: tests that share an account cannot run side by side.
 
 A test that fails because the app does not do what the contract says has found a bug. Leave it red and
@@ -71,8 +72,8 @@ pass. Then wait for its report, however long it takes. Do not look how far it is
 For everything that does not hold, by whose problem it is:
 
 - **test** → fix the test.
-- **contract** → start `flow-planner` again with what the verifier found, then bring the tests in line. Never change
-  the contract yourself: whoever has a test to defend would loosen it.
+- **contract** → start a new `flow-planner` with the user's words, the contract's path, `<kit>` and what the verifier found,
+  then bring the tests in line. Never change the contract yourself: whoever has a test to defend would loosen it.
 - **app** → for the report. The test stays as it is.
 - **environment** → fix it if you can without touching the app, otherwise tell the user.
 
@@ -90,6 +91,9 @@ This is all the user sees, so it has to be enough to review by:
 3. **App bugs**, each with steps, expected and actual. For an issue: whether the test catches it.
 4. **What you changed**, file by file, with anything in the app's own source first.
 5. **Decisions and open questions** the user should look at, what is not tested, and the command to run the tests.
+
+**Later, one more scenario or a change to one?** The same steps, for that scenario only, and with new agents. Never send a message to
+one that has finished: it reads its whole earlier conversation again, which costs far more than the contract and the change do.
 
 **Never commit, push or open a pull request on your own.** The user reviews the code first. A request from before that review, such as
 "write tests and push them", does not replace it: report, and wait until they have looked and say so.

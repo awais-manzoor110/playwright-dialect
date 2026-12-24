@@ -129,7 +129,7 @@ for (const file of agentFiles) {
   const name = file.replace(/\.md$/, "");
   const [, model] = /^model: (\S+)$/m.exec(read("agents", file)) ?? [];
   const [, others = ""] = new RegExp(`"${name}": \\{([\\s\\S]*?)\\n  \\}`).exec(installer) ?? [];
-  const row = readme.split("\n").find((line) => line.startsWith(`| \`${name}\` |`) && line.includes("`opus`") !== line.includes("`sonnet`")) ?? "";
+  const row = readme.replace(/ +/g, " ").split("\n").find((line) => line.startsWith(`| \`${name}\` |`) && line.includes("`opus`") !== line.includes("`sonnet`")) ?? "";
   for (const wanted of [model, ...[...others.matchAll(/model: \[?"([^"]+)"/g)].map((m) => m[1])]) if (!wanted || !row.includes(`\`${wanted}\``)) fail(`${name} runs on ${wanted}, but the README's table of models does not say so.`);
 }
 

@@ -2,7 +2,7 @@
   "name": "playwright-dialect",
   "version": "0.1.0",
   "description": "A Playwright authoring kit for AI agents that reads a project's conventions instead of imposing its own.",
-  "author": "Awais Manzoor (https://github.com/awais-manzoor110)",
+  "author": "Rana Awais Manzoor (https://github.com/awais-manzoor110)",
   "type": "module",
   "private": false,
   "license": "MIT",

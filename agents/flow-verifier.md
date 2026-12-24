@@ -42,9 +42,10 @@ A scenario that fails here does not hold. It goes in the report as it is, and st
 Run it once, for all scenarios that are left. If that is not all of them, name each with `--scenario "<title>"`. None left?
 Then skip this step.
 
-It runs each test on the healthy app, then breaks the request its scenario names. Count on four to seven runs per test,
-one after the other unless the project's config says otherwise. Do not add `--workers` yourself: tests that share an account get in each
-other's way. If that comes to more than your shell allows for one command, run it in the background and wait to be told that it
+It runs each test with the request its scenario names broken in the way that is hardest to notice, and then on the healthy app again.
+Count on two runs per test, or three if none was kept from when it was written, one after the other unless the project's config
+says otherwise. It repeats what it has to by itself. People are waiting for this, so do not run it again to be sure, and do not add
+`--repeat`. Nor `--workers`: tests that share an account get in each other's way. If that comes to more than your shell allows for one command, run it in the background and wait to be told that it
 is done. Do not keep looking: every look costs tokens and speeds nothing up. If it stops because the tests open an address it does not know as a test
 environment, report that and stop. Adding `--test-host` is for the user to decide, never for you.
 
@@ -60,6 +61,7 @@ For every scenario that ran, put the contract next to `asserts` and `red` in the
 
 - `red` shows where the test failed once the app was broken. A check that failed with the wrong value has
   noticed. A click or a wait that ran out of time has only stumbled: find the check that would have noticed.
+  A `note` says so when the script stopped the wait: a minute longer than on a healthy app is all a test gets.
 - A test ends at its first red check. When a `note` lists later checks that were not seen to fail, that is no
   fault of the test. Open them, and decide whether they would fail if **Lasts** were broken.
 - `unproven` means that you have to decide by reading. Would this test go red with the bug that
@@ -71,7 +73,7 @@ For every scenario that ran, put the contract next to `asserts` and `red` in the
 For each scenario that does not hold, one of:
 
 - **test**: it checks too little, the wrong thing, or depends on other tests. Say which assertion is missing.
-- **app**: the test does what the contract says and the app does something else. "Failed all healthy runs"
+- **app**: the test does what the contract says and the app does something else. "It failed on a healthy app"
   can be this or the test, so follow it through the source first. Give the steps, what was expected and
   what happened. This is a find, not a failure: the test stays as it is. If it fails with what the bug report
   describes, say that the test catches the reported bug.
