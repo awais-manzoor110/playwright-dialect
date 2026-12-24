@@ -50,6 +50,14 @@ test.describe.only("Broken spec — every invariant violated on purpose", () => 
     }
   });
 
+  test("asserts softly and by polling", async ({ page }) => {                    // expect: none
+    const todoPage = new BrokenPage(page);
+    await expect.soft(todoPage.rows).toHaveText("Buy milk");                     // expect: no-inline-expect-in-spec
+    await expect.poll(() => todoPage.getRowText("1")).toBe("Buy milk");          // expect: no-inline-expect-in-spec
+    const label = await todoPage.getRowText("1");
+    if (label) await expect.soft(todoPage.rows).toHaveText(label);               // expect: no-conditional-assertion, no-inline-expect-in-spec
+  });
+
   test.skip("comes back one day", async ({ page }) => {                          // expect: no-skipped-test
     await new BrokenPage(page).expectSaved();
   });

@@ -104,6 +104,10 @@ Where the project already has a shared visibility helper (the dialect file lists
 one place owns the default timeout and failure-message shape. Where it doesn't, the line above is
 all it takes; don't build a helper for it.
 
+Use `expect.soft()` inside the method for independent facts about one state, such as the fields of a
+summary: one run reports every wrong one, and the test still fails. Keep plain `expect()` where the
+next step depends on the result.
+
 ## The conditional-retry pattern (toggles only)
 
 Some controls toggle a boolean even when the page object exposes them directionally. A bare

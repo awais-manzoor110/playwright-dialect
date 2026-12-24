@@ -169,8 +169,8 @@ export function analyse({ filePath, source, kind, isSpecPath }) {
     }
     return rest;
   };
-  /** @param {string} code @returns {string[]} the name of everything called in a stretch of code */
-  const calledIn = (code) => [...code.matchAll(/([\w$]+)\s*\(/g)].map((m) => m[1]);
+  /** @param {string} code @returns {string[]} the name of everything called in a stretch of code, where expect.soft() and expect.poll() are expect too */
+  const calledIn = (code) => [...code.replace(/(?<![\w.$])expect\s*\.\s*(?:soft|poll)(?=\s*\()/g, "expect").matchAll(/([\w$]+)\s*\(/g)].map((m) => m[1]);
   /** True when nothing takes the value of the expression at `offset`: no await, no return, no list. */
   const isDiscarded = (offset) => {
     const before = t.code.slice(Math.max(0, offset - 400), offset);
@@ -276,7 +276,7 @@ export function analyse({ filePath, source, kind, isSpecPath }) {
       add(offset, "no-direct-locators-in-spec", "error",
         "Direct getBy* locator in a spec. Move it into a page-object method (invariant 3).");
     }
-    for (const offset of codeMatches(/(?<![\w.$])expect\s*\(/)) {
+    for (const offset of codeMatches(/(?<![\w.$])expect\s*(?:\.\s*(?:soft|poll)\s*)?\(/)) {
       add(offset, "no-inline-expect-in-spec", "error",
         "expect(...) called directly in a spec. Wrap it in a page-object assertion method (invariant 3).");
     }
