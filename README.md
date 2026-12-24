@@ -606,7 +606,7 @@ Playwright and it also runs `examples/flow/` for real, which takes about fifteen
 `node checks/check-verify.js ~/work/your-app`. Do that after a Playwright upgrade, because the
 verifier leans on how Playwright starts its workers.
 
-There is no `.github/` directory in this repo yet. `templates/kit-ci.yml` holds the workflow, see below.
+No workflow runs in this repo yet. `templates/kit-ci.yml` holds one, see below.
 
 `check-drift.js` catches the mistakes that make a rulebook rot quietly: a reference file no
 longer linked from `SKILL.md`, a rule emitted but missing from the registry, an invariant count
