@@ -37,6 +37,8 @@ const READS = new Set(
 /** Assertions that wait for the page, and so mean nothing until they are awaited. */
 const WAITING_MATCHER =
   /^(?:toBe(?:Attached|Checked|Disabled|Editable|Empty|Enabled|Focused|Hidden|InViewport|OK|Visible)|toContain(?:Class|Text)|toHave(?:Accessible\w+|Attribute|Class|Count|CSS|Id|JSProperty|Role|Screenshot|Text|Title|URL|Values?)|toMatchAriaSnapshot|toPass)$/;
+/** Every way to start an assertion: expect(), expect.soft(), expect.poll() and expect.configure()(). */
+const EXPECT_CALL = /(?<![\w.$])expect\s*(?:\.\s*(?:soft|poll|configure)\s*)?\(/g;
 /** Method names that promise the page was checked. `checkout` and `checkbox` promise nothing. */
 const CHECKS = /expect|assert|verif|validat|should|confirm|ensure|wait|check(?!out|box|ed)/i;
 const NAMED_AS_ASSERTION = /^[#_]?(?:expect|assert|verify)(?![a-z])/;
@@ -155,6 +157,8 @@ export function analyse({ filePath, source, kind, isSpecPath }) {
       if (!m[2]) continue;
       calls.push({ name: m[1], start: m.index, end: closeParen(t.code, link.lastIndex - 1) });
       link.lastIndex = calls[calls.length - 1].end;
+      // What a call returns can be called at once: expect.configure({ … })(locator).
+      if (t.code[link.lastIndex] === "(") link.lastIndex = closeParen(t.code, link.lastIndex);
     }
     return calls;
   };
@@ -169,8 +173,8 @@ export function analyse({ filePath, source, kind, isSpecPath }) {
     }
     return rest;
   };
-  /** @param {string} code @returns {string[]} the name of everything called in a stretch of code, where expect.soft() and expect.poll() are expect too */
-  const calledIn = (code) => [...code.replace(/(?<![\w.$])expect\s*\.\s*(?:soft|poll)(?=\s*\()/g, "expect").matchAll(/([\w$]+)\s*\(/g)].map((m) => m[1]);
+  /** @param {string} code @returns {string[]} the name of everything called in a stretch of code, where expect.soft() and the like are expect too */
+  const calledIn = (code) => [...code.replace(EXPECT_CALL, "expect(").matchAll(/([\w$]+)\s*\(/g)].map((m) => m[1]);
   /** True when nothing takes the value of the expression at `offset`: no await, no return, no list. */
   const isDiscarded = (offset) => {
     const before = t.code.slice(Math.max(0, offset - 400), offset);
@@ -196,7 +200,7 @@ export function analyse({ filePath, source, kind, isSpecPath }) {
   for (const offset of codeMatches(/\bpage\s*\.\s*pause\s*\(|\$x\s*\(/)) {
     add(offset, "no-page-pause", "error", "page.pause() / $x() left in the file — it hangs or bypasses the run in CI.");
   }
-  for (const offset of codeMatches(/(?<![\w.$])expect\s*(?:\.\s*(?:soft|poll)\s*)?\(/)) {
+  for (const offset of codeMatches(EXPECT_CALL)) {
     const calls = callsAlong(offset);
     const matcher = calls.findIndex((call) => /^to[A-Z]/.test(call.name));
     if (matcher === -1) continue;
@@ -276,7 +280,7 @@ export function analyse({ filePath, source, kind, isSpecPath }) {
       add(offset, "no-direct-locators-in-spec", "error",
         "Direct getBy* locator in a spec. Move it into a page-object method (invariant 3).");
     }
-    for (const offset of codeMatches(/(?<![\w.$])expect\s*(?:\.\s*(?:soft|poll)\s*)?\(/)) {
+    for (const offset of codeMatches(EXPECT_CALL)) {
       add(offset, "no-inline-expect-in-spec", "error",
         "expect(...) called directly in a spec. Wrap it in a page-object assertion method (invariant 3).");
     }
