@@ -44,7 +44,7 @@ Then open a new session with your agent in that folder and ask as you always do:
 
 or
 
-> Write a test for this GitHub issue: *link or text*
+> Write a test for this GitHub issue: _link or text_
 
 One agent plans, your session writes, another agent [tries to prove the tests worthless](#from-a-request-to-proven-tests),
 and you get the result to review. **Nothing is committed or pushed before you have reviewed it.**
@@ -58,11 +58,11 @@ and you get the result to review. **Nothing is committed or pushed before you ha
 
 ### Which agents it works with
 
-| Agent | Where it finds the kit |
-|---|---|
-| Claude Code | `~/.claude/skills` and `~/.claude/agents` |
-| Codex, Copilot CLI, Gemini CLI and Antigravity | `~/.agents/skills`, and the two agents in the tool's own folder |
-| Any other | say once: "Read `~/.claude/skills/prove-flow/SKILL.md` and follow it" |
+| Agent                                          | Where it finds the kit                                                |
+| ---------------------------------------------- | --------------------------------------------------------------------- |
+| Claude Code                                    | `~/.claude/skills` and `~/.claude/agents`                             |
+| Codex, Copilot CLI, Gemini CLI and Antigravity | `~/.agents/skills`, and the two agents in the tool's own folder       |
+| Any other                                      | say once: "Read `~/.claude/skills/prove-flow/SKILL.md` and follow it" |
 
 The skills take it from there: plan, read the project's conventions, reuse the page objects, write, run, prove, report.
 Only Claude Code has the hook that refuses a bad write. The others run the same checks as a step of the skill.
@@ -72,19 +72,19 @@ Installed another of these tools later? Run the install command again.
 
 Each role runs on a model that suits it, so that you do not pay for the strongest one where it adds nothing:
 
-| Role | Needs | Claude Code | Codex | Copilot CLI | Gemini CLI, Antigravity |
-|---|---|---|---|---|---|
-| `flow-planner` | judgement: nothing later makes up for a scenario nobody thought of | `opus` | `gpt-6.2-sol`, high effort | `claude-opus-5.6`, or the next in its list | `pro` |
-| Your session, which writes the tests | the most tokens by far | the model you chose | the same | the same | the same |
-| `flow-verifier` | careful reading; a script does the hard part | `sonnet` | `gpt-6.2-sol`, medium effort | `claude-sonnet-5.6`, or the next in its list | `flash` |
+| Role                                 | Needs                                                              | Claude Code         | Codex                        | Copilot CLI                                  | Gemini CLI, Antigravity |
+| ------------------------------------ | ------------------------------------------------------------------ | ------------------- | ---------------------------- | -------------------------------------------- | ----------------------- |
+| `flow-planner`                       | judgement: nothing later makes up for a scenario nobody thought of | `opus`              | `gpt-6.2-sol`, high effort   | `claude-opus-5.6`, or the next in its list   | `pro`                   |
+| Your session, which writes the tests | the most tokens by far                                             | the model you chose | the same                     | the same                                     | the same                |
+| `flow-verifier`                      | careful reading; a script does the hard part                       | `sonnet`            | `gpt-6.2-sol`, medium effort | `claude-sonnet-5.6`, or the next in its list | `flash`                 |
 
 **Your own session matters most.** It took about 60% of the tokens in the one run we measured, six tests for one flow.
 Worked out from that run, at Claude's list prices:
 
-| Your session runs on | Everything on that model | With a model per role |
-|---|---|---|
-| Opus | $2.11 | $1.81 |
-| Sonnet | $1.06 | $1.30, for a stronger plan |
+| Your session runs on | Everything on that model | With a model per role      |
+| -------------------- | ------------------------ | -------------------------- |
+| Opus                 | $2.11                    | $1.81                      |
+| Sonnet               | $1.06                    | $1.30, for a stronger plan |
 
 So choose Sonnet for the session, and let the planner have Opus. Every check that decides something is a script, which
 costs no tokens.
@@ -112,15 +112,15 @@ the clone with `git pull`.
 
 You need none of them for a normal install.
 
-| Flag | Effect |
-|---|---|
-| `--ts` / `--js` | write new tests in this language, whatever the suite has (`--language ts\|js` is the same) |
-| `--language auto` | drop a previous language pin and go back to matching the suite |
-| `--no-hook` | leave out the hook that refuses a bad write |
-| `--scaffold <Feature>` | also generate a first spec and page object, in your dialect |
-| `--no-link` | skip the links in your home folder |
-| `--gitignore` | ignore via `.gitignore` instead of `.git/info/exclude` |
-| `--team` | copy the kit into the repo, [for checks in CI](#optional-checks-in-ci) |
+| Flag                   | Effect                                                                                     |
+| ---------------------- | ------------------------------------------------------------------------------------------ |
+| `--ts` / `--js`        | write new tests in this language, whatever the suite has (`--language ts\|js` is the same) |
+| `--language auto`      | drop a previous language pin and go back to matching the suite                             |
+| `--no-hook`            | leave out the hook that refuses a bad write                                                |
+| `--scaffold <Feature>` | also generate a first spec and page object, in your dialect                                |
+| `--no-link`            | skip the links in your home folder                                                         |
+| `--gitignore`          | ignore via `.gitignore` instead of `.git/info/exclude`                                     |
+| `--team`               | copy the kit into the repo, [for checks in CI](#optional-checks-in-ci)                     |
 
 ### Day to day
 
@@ -141,7 +141,7 @@ In Claude Code the hook also runs the first one on every write. The last two run
 Give an agent no rules and it writes brittle tests — XPath, hard waits, positional selectors.
 That much is well understood, and a rulebook fixes it.
 
-The less obvious failure is the opposite one. Write the rulebook against a *specific* codebase
+The less obvious failure is the opposite one. Write the rulebook against a _specific_ codebase
 and you encode that codebase's accidents as if they were principles: a folder layout, a favourite
 assertion library, a habit of naming things. Each of those is a fact about one repo, not a rule
 about testing. Carried into a second repo they are just noise the agent produces with total
@@ -149,10 +149,10 @@ confidence.
 
 So the rules are split in two, and only one half is shipped:
 
-|  | Examples | Where it comes from |
-|---|---|---|
-| **Invariants** | no XPath, no hard waits, no positional keys, locators don't escape the page object, every test can fail, no committed credentials | This kit. Enforced mechanically. |
-| **Dialect** | JS or TS, spec file naming (`.spec.`, `.e2e.`, whatever your `testMatch` says), method naming, required hooks, page objects as fixtures or built in the spec, tags, test-id format, finding elements by role and label or by `id`, `data-testid` or `pwid`, auth strategy, data strategy, file layout | **Your repo.** Detected, never assumed. |
+|                | Examples                                                                                                                                                                                                                                                                                              | Where it comes from                     |
+| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| **Invariants** | no XPath, no hard waits, no positional keys, locators don't escape the page object, every test can fail, no committed credentials                                                                                                                                                                     | This kit. Enforced mechanically.        |
+| **Dialect**    | JS or TS, spec file naming (`.spec.`, `.e2e.`, whatever your `testMatch` says), method naming, required hooks, page objects as fixtures or built in the spec, tags, test-id format, finding elements by role and label or by `id`, `data-testid` or `pwid`, auth strategy, data strategy, file layout | **Your repo.** Detected, never assumed. |
 
 A kit that can't tell these apart has to guess, and it guesses in the direction of whoever wrote
 it last.
@@ -185,7 +185,7 @@ they sit in a `components/` folder or end in `.test.ts`.
 
 Every row is derived from counted evidence, and the rest of the file shows the counts so you can
 see how much it had to go on. Frequency is the point: a hook in 2/2 specs is reported as
-*project-wide — include it*, one in 3/40 as *occasional — do NOT add by default*. That
+_project-wide — include it_, one in 3/40 as _occasional — do NOT add by default_. That
 distinction is the difference between an agent that fits in and one that sprays a stray hook
 across your suite.
 
@@ -220,7 +220,7 @@ Where one fixture holds them all, the spec says `ui.ordersPage` instead.
 Only a suite that builds page objects in its specs gets a spec that does the same.
 
 Suffixes are read in two shapes: a trailing `_segment` (`submitOrder_ui`) and a lone trailing
-capital (`submitOrderX`). A trailing camelCase *word* is deliberately not one, because nearly
+capital (`submitOrderX`). A trailing camelCase _word_ is deliberately not one, because nearly
 every method name ends in a noun — `clickBasketButton` and `clickVoucherButton` would otherwise
 report `Button` as a house convention at full confidence.
 
@@ -286,15 +286,15 @@ already. Run the command with `--team` again to refresh the copy.
    role and label. No CSS class, position or XPath, and no acting on an element by its text. Nothing
    unique? Add an attribute to the component — that is step one, not a fallback. `id` by default;
    `pwid` where `id` is generated, taken, or load-bearing for accessibility. Adding that attribute
-   is the *only* change permitted to app source — see below.
+   is the _only_ change permitted to app source — see below.
 2. **Repeated elements are keyed on the item's own data, never its position.** An attribute is a
    contract every test shares, so a positional one forces position on tests that wanted the key.
-   A test genuinely *about* order keeps position in the query — `.nth()` over the static
+   A test genuinely _about_ order keeps position in the query — `.nth()` over the static
    attribute prefix, inside the page object.
 3. **A spec contains only imports, test structure, and page-object calls.** No `page.*`, no
    `expect(`, and no Locator reaching the spec by any route.
 4. **Page-object methods are reusable and exactly one of** action / query / assertion. No boolean
-   flags, no near-duplicates. Sharing a selector *internally* is encouraged — `#row(id)` called
+   flags, no near-duplicates. Sharing a selector _internally_ is encouraged — `#row(id)` called
    from five public methods beats the same string written five times.
 5. **No hard waits.** Web-first assertions, and conditional retry for controls that toggle.
 6. **Explore before writing.** Read the component or the DOM. A locator you guessed that happens
@@ -345,7 +345,7 @@ it. A test run should never be the reason your app's behaviour changed.
    background, just before the tests are written. The skill says the same to every agent. It is advice: nothing is refused for being
    too much. The idea comes from [ponytail](https://github.com/DietrichGebert/ponytail), which does this for all code and is not needed here.
 
-   Only what a change *adds* counts. A file that already breaks a rule stays editable, so an old
+   Only what a change _adds_ counts. A file that already breaks a rule stays editable, so an old
    suite can be repaired one line at a time.
 
    Worth wiring: it is the difference between an agent that learns the rule before the file lands and
@@ -354,17 +354,19 @@ it. A test run should never be the reason your app's behaviour changed.
    never wedge a session. The install wires it into `.claude/settings.local.json`, which
    is never committed; `--team` wires it into the committed `.claude/settings.json`, pointed at the copy. Wired by hand in `~/.claude/settings.json`, as the file's own
    header shows, it covers every project at once. It needs Claude Code 2.1.139 or newer.
+
 2. **On demand.** `node checks/check-specs.js <path>` — all invariant-level, none of it dialect. Errors
    fail the run. Warnings do not, because a mocked reply or a skipped test is sometimes right.
 
-   | Flag | Effect |
-   |---|---|
+   | Flag           | Effect                                                             |
+   | -------------- | ------------------------------------------------------------------ |
    | `--since main` | only what your branch added, for a suite that already breaks rules |
-   | `--quiet` | errors only |
-   | `--json` | machine-readable |
+   | `--quiet`      | errors only                                                        |
+   | `--json`       | machine-readable                                                   |
 
    Exit code 2 means that nothing was checked: a path that does not exist, or one without a spec or
    page object in it.
+
 3. **In CI** — only with `--team`, via the workflows above. A pull request fails on the violations it adds,
    whichever file they are in, and on failing tests. Locally, `npm test` in the kit runs the kit's own
    checks.
@@ -385,7 +387,7 @@ a line-regex checker cannot escape:
 - "Does this method return a Locator?" is answered from the **method's real boundaries and
   modifiers** — `private`, `#`, `_`, or a `@private` JSDoc — not from the nearest preceding line.
 - `return locator(x)` is distinguished from `return locator(x).textContent()`, because the rule
-  reads the *last* call in the returned chain.
+  reads the _last_ call in the returned chain.
 
 ## Proving a test can fail
 
@@ -398,28 +400,35 @@ cd ~/work/your-app
 node ~/.playwright-dialect/checks/verify-flow.js tests/checkout.spec.ts --project=chromium
 ```
 
-1. **Healthy app.** The test runs twice with retries off, and has to pass both times. With more than one worker
-   it runs side by side with its own copies.
-2. **Broken app.** The request that matters is broken, in every way that fits it, and the test has to
-   go red each time. One more healthy run goes in among these. If the test fails there too, it did not go red because of the
-   broken request, so it is rejected:
+1. **Healthy app.** The test has to pass, with retries off. This run is skipped when there is one from less than a day ago:
+   `--run` keeps it while your agent writes the test, and so does every proof.
+2. **Broken app.** The request that matters is broken, and the test has to go red. A test that is left waiting gets a
+   minute more than it took on the healthy app, and is then stopped; the report says where.
+3. **Healthy app again.** If the test fails now, it did not go red because of the broken request, so it is rejected. That is how
+   a flaky test shows, and one that needs another test to run first.
 
-   | The request | How it is broken | What stays green, and is rejected |
-   |---|---|---|
-   | saves something | it fails; then it answers "saved" while nothing was | a test that only looks at the success message |
-   | may only save once | also: it is saved twice, or shown twice if the app refuses the second one | a test that never counts the records |
+So that is **two runs per test** when your agent wrote it, and three when you start from nothing. To fake a save, step 2 has to know which
+values the app makes up, such as an order number. With one healthy run it goes by the names of the fields, and step 3 then
+shows what is true. Was it wrong, then step 2 is done over, for that test only.
+
+The broken run is spent on what is hardest to notice, the last one named in its row below:
+
+   | The request                                                | How it is broken                                                                                                                                | What stays green, and is rejected                                 |
+   | ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+   | saves something                                            | it answers "saved" while nothing was                                                                                                            | a test that only looks at the success message                     |
+   | may only save once                                         | also: it is saved twice, or shown twice if the app refuses the second one                                                                       | a test that never counts the records                              |
    | saves two things at once, such as an order and its payment | also: the record comes back later without the second one, and then with a wrong amount in it, although the reply to the save said all went well | a test that never checks the second one, or only that it is there |
-   | reads something | it fails; then it answers with other names and numbers | a test that only checks that a list is visible |
-   | is refused, by the app or by a mock | it is accepted after all | a test that accepts any message |
+   | reads something                                            | it fails; then it answers with other names and numbers                                                                                          | a test that only checks that a list is visible                    |
+   | is refused, by the app or by a mock                        | it is accepted after all                                                                                                                        | a test that accepts any message                                   |
 
-| Verdict | Meaning | Exit code |
-|---|---|---|
-| `accepted` | it went red every time; the report says where | 0 |
-| `rejected` | it stayed green, failed on a healthy app, or mocked the save it depends on | 1 |
-| `missing` | the contract has a scenario that no test covers | 1 |
-| `unproven` | there was nothing to break, or no way to break it, so someone has to read it | 2 |
+| Verdict    | Meaning                                                                      | Exit code |
+| ---------- | ---------------------------------------------------------------------------- | --------- |
+| `accepted` | it went red on the broken app; the report says where                         | 0         |
+| `rejected` | it stayed green, failed on a healthy app, or mocked the save it depends on   | 1         |
+| `missing`  | the contract has a scenario that no test covers                              | 1         |
+| `unproven` | there was nothing to break, or no way to break it, so someone has to read it | 2         |
 
-**It writes real records.** Every test with a save runs five times or more, so the verifier only trusts this machine.
+**It writes real records.** Every test with a save runs twice or more, so the verifier only trusts this machine.
 If a test opens another address, or the page saves to one, it is cut off before anything is sent and the run
 stops, until you say with `--test-host` that it is a test environment. Never do that for a live one. A
 request the test mocks is never sent for real, and trackers such as Sentry get nothing. The same
@@ -431,20 +440,28 @@ Your app and tests are not edited; requests are intercepted from outside. The re
 request it broke. By default that is the last one that saved something, so correct it if the guess
 is wrong:
 
-| Flag | Effect |
-|---|---|
-| `--contract <file or folder>` | take the tests and their requests from a [flow contract](#the-contract) |
+| Flag                           | Effect                                                                                                                                                |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--contract <file or folder>`  | take the tests and their requests from a [flow contract](#the-contract)                                                                               |
 | `--request "POST /api/orders"` | break this request; for GraphQL, `"POST /graphql PlaceOrder"`. `(once)`, `(with payment)`, `(refused)` and `(read-only)` can follow, as in a contract |
-| `--scenario "<title>"` | only this scenario of the contract, such as one whose test you changed; repeat it for more |
-| `--test-host <host>` | this host is a test environment |
-| `--repeat <n>` | healthy runs per test, 3 by default. More of them find more tests that fail now and then |
-| `--json` | machine-readable |
+| `--scenario "<title>"`         | only this scenario of the contract, such as one whose test you changed; repeat it for more                                                            |
+| `--test-host <host>`           | this host is a test environment                                                                                                                       |
+| `--repeat <n>`                 | the thorough way, with 2 or more healthy runs per test. See below                                                                                     |
+| `--run`                        | only run the tests, as Playwright does, and keep that run for the proof                                                                               |
+| `--json`                       | machine-readable                                                                                                                                      |
 
 Anything else goes to `playwright test`. When one Chromium project has all the tests, only that one is
 used, because three browsers prove no more than one. Name others with `--project`.
 
-**How long it takes** is the number of runs times the length of your test: five for a save, six for one marked `(once)`, seven for `(with payment)`, two when there is nothing
-to break. How many run at once is up to your `playwright.config`. Tests that share an account or a record have to run one by
+**How long it takes** is two or three runs times the length of your test, or one when there is nothing to break.
+
+**Hunting for a test that fails once in a while?** Add `--repeat=3` or more, for example at night. The test then has to pass that often on a
+healthy app, and is broken in every way in its row above. That takes four runs per test or more.
+
+**What is kept** are the requests of the last healthy run and the replies to them, in `node_modules/.cache/playwright-dialect`, readable by you alone.
+Cookies are left out, and so is whatever went to or came from a sign-in. Delete the folder whenever you like.
+
+How many run at once is up to your `playwright.config`. Tests that share an account or a record have to run one by
 one, so the kit never raises that number itself. Where each test has its own data, as is often so in CI, add `--workers=4`. To
 divide the work over CI jobs, give each its own `--contract` or `--scenario`; `--shard` does not work here.
 
@@ -458,6 +475,8 @@ What it cannot show:
   exposes that. First check something that has to be there for the same user, then that the other is not.
 - **A "saved" message after a redirect.** The server writes it, so a lost save goes without one and
   the test goes red either way. It is accepted with a note to check the record as well.
+- **An app that keeps a failed save for later.** A save is only broken by losing it, not by an error. Whatever the page does
+  with an error, such as a message or a retry, needs a scenario of its own, with a mock that refuses: `(refused)`.
 - **Pages the server writes.** They can be made to fail, not to show wrong contents. That also goes for a
   double save that the app refuses: it can only be shown twice in a list the page fetches.
 - **What no page shows.** `(with payment)` leaves the payment out of what the page fetches later, not out of your database. If the
@@ -484,12 +503,12 @@ Ask for new tests in your own words, or type `/prove-flow "guest checkout"` to b
 The verifier script can tell that a test notices a broken save. It cannot tell that nobody thought of the
 declined card. So the work is split over roles that do not check themselves:
 
-| Role | Does | Does not |
-|---|---|---|
-| `flow-planner`, an agent | reads the app and writes the contract: what has to be true, and which bug each scenario catches | write tests |
-| The main session | writes one test per scenario, in your dialect, with the `playwright-authoring` skill | judge them, or change the contract |
+| Role                      | Does                                                                                                                        | Does not                                      |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| `flow-planner`, an agent  | reads the app and writes the contract: what has to be true, and which bug each scenario catches                             | write tests                                   |
+| The main session          | writes one test per scenario, in your dialect, with the `playwright-authoring` skill                                        | judge them, or change the contract            |
 | `flow-verifier`, an agent | holds the contract against what you asked for, runs `verify-flow.js`, then reads whether each promise has its own assertion | edit anything, or hear why a test should pass |
-| **You** | review the report and the code, and commit | |
+| **You**                   | review the report and the code, and commit                                                                                  |                                               |
 
 What does not hold is labelled as a problem of the test, the app, the contract or the environment. A test is
 fixed by the session, the contract by the planner, and a new verifier judges again, three rounds at most. An app bug is reported to you, and its
@@ -497,7 +516,7 @@ test stays red: nothing is skipped or softened to make it pass.
 
 It goes through to the report without asking you to approve each step. It stops only when it cannot tell what to
 test, or when the tests would save to an address that is not your machine: say whether that is a test environment.
-Expect it to take several minutes and to run each test many times. For a quick test without all this, say so:
+Expect it to take several minutes. The verifier runs each test twice, on top of the runs your session needs to get it working. For a quick test without all this, say so:
 "just write it, no plan and no proof".
 
 ### From a GitHub issue
@@ -598,7 +617,7 @@ npm run detect        # detect-conventions.js over the current directory
 ```
 
 `examples/violations/` annotates every offending line with the rule it must trip, and
-`check-violations.js` asserts the match in both directions — a rule that stops firing *and* a
+`check-violations.js` asserts the match in both directions — a rule that stops firing _and_ a
 rule that starts over-firing both fail. It also fails if any rule has no fixture line at all.
 
 `check-verify.js` asserts the verifier's decisions without a browser. Give it a project that has
@@ -640,4 +659,4 @@ The kit is free and stays free. If it saved you time, you can
 
 ---
 
-Built by **Awais Manzoor** — [github.com/awais-manzoor110](https://github.com/awais-manzoor110). Released under the [MIT License](LICENSE).
+Built by **Rana Awais Manzoor** — [github.com/awais-manzoor110](https://github.com/awais-manzoor110). Released under the [MIT License](LICENSE).
