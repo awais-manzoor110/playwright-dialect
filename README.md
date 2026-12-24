@@ -633,6 +633,11 @@ count in the badge at the top.
 Keep `SKILL.md` short — it loads into every session, so prose there is a recurring cost, and
 anything the detector can answer does not belong in it.
 
+## Support the project
+
+The kit is free and stays free. If it saved you time, you can
+[pay what you want, once](https://ranaawaismanzoor.gumroad.com/l/playwright-dialect).
+
 ---
 
 Built by **Awais Manzoor** — [github.com/awais-manzoor110](https://github.com/awais-manzoor110). Released under the [MIT License](LICENSE).
