@@ -58,6 +58,14 @@ test.describe.only("Broken spec — every invariant violated on purpose", () => 
     if (label) await expect.soft(todoPage.rows).toHaveText(label);               // expect: no-conditional-assertion, no-inline-expect-in-spec
   });
 
+  test("asserts through a configured expect", async ({ page }) => {              // expect: none
+    const todoPage = new BrokenPage(page);
+    await expect.configure({ soft: true })(todoPage.rows).toHaveText("Buy milk"); // expect: no-inline-expect-in-spec
+    expect.configure({ timeout: 1000 })(todoPage.rows).toHaveText("Buy milk");   // expect: no-missing-await, no-inline-expect-in-spec
+    const softly = expect.configure({ soft: true });                             // expect: no-inline-expect-in-spec
+    await softly(todoPage.rows).toHaveText("Buy milk");                          // expect: none
+  });
+
   test.skip("comes back one day", async ({ page }) => {                          // expect: no-skipped-test
     await new BrokenPage(page).expectSaved();
   });
