@@ -12,7 +12,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { relative } from "node:path";
-import { doubledReply, isNamed, isRedirect, isTestHost, marksOf, nameRequest, sentBy, showsFigure, TELEMETRY, unsavedReply, withoutPart, wrongReply } from "./flow-rules.js";
+import { doubledReply, isNamed, isRedirect, isTestHost, marksOf, nameRequest, PATIENCE, sentBy, showsFigure, TELEMETRY, unsavedReply, withoutPart, wrongReply } from "./flow-rules.js";
 
 const NOTE = "verify-flow";
 const settings = JSON.parse(process.env.VERIFY_FLOW ?? "null");
@@ -86,7 +86,7 @@ function watchBrowsers({ test, chromium, firefox, webkit, request: api }) {
   function noteFor(info) {
     const key = `${info.testId}/${info.retry}`;
     if (!notes.has(key)) {
-      const note = { requests: [], entries: new WeakMap(), moves: [], marks: [], part: "", figures: null, shown: false, broke: false, turnedAway: false, doubt: "", blocked: "" };
+      const note = { started: Date.now(), limited: null, requests: [], entries: new WeakMap(), moves: [], marks: [], part: "", figures: null, shown: false, broke: false, turnedAway: false, doubt: "", blocked: "" };
       info.annotations.push({
         type: NOTE,
         // Playwright reads this once, when the test is over.
@@ -157,8 +157,14 @@ function watchBrowsers({ test, chromium, firefox, webkit, request: api }) {
   }
 
   /** Does to one request what the plan says, and notes whether that really worked. */
-  async function breakIt(route, fault, { note, entry }) {
+  async function breakIt(route, fault, { note, entry, info }) {
     const request = route.request();
+    if (note.limited === null) {
+      // Whatever made this run slow before now, it gets its extra time from here.
+      const limit = Math.max(fault.limit, Date.now() - note.started + PATIENCE);
+      note.limited = info.timeout === 0 || limit < info.timeout;
+      if (note.limited) info.setTimeout(limit);
+    }
     const pretend = async () => {
       await route.fulfill(unsavedReply(fault.runs, sentBy(note.requests, entry)));
       note.broke = true;
@@ -254,10 +260,13 @@ function watchBrowsers({ test, chromium, firefox, webkit, request: api }) {
     entry.handledBy = "app";
     const { marks, part, figures } = tracked.note;
     if ((marks.length > 0 || part) && entry.save === false && !entry.page) {
-      return rewrite(route, tracked.note, (reply) => (part ? withoutPart(reply, part, marks, figures) : doubledReply(reply, marks)));
+      return rewrite(route, tracked.note, (reply) => {
+        if (!part) return doubledReply(reply, marks);
+        return withoutPart(reply, part, marks, figures) ?? (figures && !figures.wrong.length && settings.quick ? withoutPart(reply, part, marks) : null);
+      });
     }
 
-    if (plan || entry.save === false) return route.fallback();
+    if (plannedFor(tracked.info) || entry.save === false) return route.fallback();
     const keep = async (response) => {
       const [status, headers] = [response.status(), response.headers()];
       const redirect = isRedirect({ status, headers });
@@ -293,6 +302,8 @@ function watchBrowsers({ test, chromium, firefox, webkit, request: api }) {
     const { entry } = tracked;
     entry.status ??= response.status();
     if (entry.handledBy === "mock" && (response.fromServiceWorker() || (await response.serverAddr()) !== null)) entry.handledBy = "test";
+    // Is there anything in this reply to get wrong? Then the one broken run is best spent on that.
+    if (settings.quick && !plannedFor(tracked.info) && entry.save === false && /json/.test(response.headers()["content-type"] ?? "")) entry.changeable = wrongReply(await response.text()) !== null;
   }
 
   /** Holds the calls a test makes by itself to the same rule as the page's. @param {any} context an APIRequestContext */
@@ -437,6 +448,8 @@ export default class FlowReporter {
       return;
     }
     const checks = allSteps(result.steps).filter((step) => step.category === "expect");
+    // For a test that ran out of time, Playwright says so first, and only then what it was waiting for.
+    const error = result.errors.find((e) => e.location) ?? result.error;
     this.rows.push({
       id: idOf(project, test.titlePath().slice(2)),
       project,
@@ -445,14 +458,15 @@ export default class FlowReporter {
       title: test.titlePath().slice(3).join(" › "),
       repeat: test.repeatEachIndex,
       status: result.status,
+      took: result.duration,
       ok: result.status === test.expectedStatus,
       mustFail: test.expectedStatus === "failed",
       checks: checks.length,
       checkFailed: checks.some((step) => step.error && step.error.message === result.error?.message),
       asserts: checks.map((step) => ({ at: placeOf(step.location), title: step.title, ended: step.startTime.getTime() + step.duration })),
       lastCheck: checks.at(-1)?.title ?? "",
-      error: summaryOf(result.error),
-      failedAt: placeOf(result.error?.location),
+      error: summaryOf(error),
+      failedAt: placeOf(error?.location),
       ...evidence,
     });
   }

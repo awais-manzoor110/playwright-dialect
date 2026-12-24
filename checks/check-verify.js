@@ -11,7 +11,7 @@
 // Exit 0 = every verdict as expected, 1 = at least one is not.
 
 import { spawn } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
@@ -21,8 +21,8 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import { parseContract, parseRequest, scenarioOf } from "./lib/flow-contract.js";
 import {
-  absenceNote, chooseRequest, doubledReply, faultsFor, isNamed, isRedirect, isTestHost, judgeBroken, judgeHealthy, marksOf, nameRequest, normalise, sentBy, showsFigure,
-  TELEMETRY, unsavedReply, withoutPart, wrongReply,
+  absenceNote, chooseRequest, doubledReply, faultsFor, forKeeping, isNamed, isRedirect, isTestHost, judgeBroken, judgeHealthy, marksOf, nameRequest, normalise, sameFault, sentBy, showsFigure,
+  TELEMETRY, twinOf, unsavedReply, withoutPart, wrongReply,
 } from "./lib/flow-rules.js";
 
 const KIT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -181,74 +181,120 @@ healthy("a refusal after which nothing lasts", [run({ requests: [refusal] }), ru
 healthy("no assertion at all", [run({ ...looked, checks: 0 }), run()], "rejected", order.key, "", true);
 healthy("a refusal the contract did not expect", [run({ ...looked, requests: [refusal] }), run()], "rejected", order.key, "", true);
 same("only what a contract settled beforehand", [[run(), "none"], [run({ status: "skipped" }), "none"]].map(([r, mode]) => Boolean(judgeHealthy([r, r], { key: null, mode, lasts: false }).settled)), [true, false]);
-same("how each is broken", [[order], [order, "once"], [order, "with payment"], [read], [refusal], [cutOff]].map((r) => faultsFor(...r).join()), ["fail,lose", "fail,lose,twice", "fail,lose,partial,misstated", "fail,wrong", "accept", "accept"]);
+same("how each is broken", [[order], [order, "once"], [order, "with payment"], [read], [refusal], [cutOff]].map((r) => faultsFor(...r).join()), ["lose", "lose,twice", "lose,partial,misstated", "fail,wrong", "accept", "accept"]);
+same("the hardest one, when there is one run for it", [[order], [order, "once"], [order, "with payment"], [read], [{ ...read, changeable: true }], [{ ...read, page: true }], [refusal]].map(([r, mode]) => faultsFor(r, mode, true).join()), ["lose", "twice", "misstated", "fail", "wrong", "fail", "accept"]);
+same("a page the server writes has no values to change", faultsFor({ ...read, page: true }), ["fail"]);
 healthy("a twin that fails on its check", [run({ ...failed, mustFail: true }), run({ ...failed, mustFail: true })], "accepted");
 healthy("a twin that fails before it", [run({ ...failed, mustFail: true }), run({ ...failed, mustFail: true, checkFailed: false })], "unproven");
 healthy("a twin that passes", [run({ mustFail: true, ok: false }), run({ mustFail: true, ok: false })], "rejected");
+
+// ---- a lost save, imitated from a single run ---------------------------------
+const single = {
+  status: 201, headers: { location: "/orders/1050" }, sent: [{ path: "/api/orders", body: '{"name":"order-aa11","phone":5551234,"quantity":2}' }],
+  reply: '{"id":1050,"ref":"ORD/2024-77/9","name":"order-aa11","phone":5551234,"quantity":2,"total":1050,"price":"42.00","message":"Order 1050 placed"}',
+};
+const lost = unsavedReply([single, twinOf(single)], [{ path: "/api/orders", body: '{"name":"order-bb22","phone":5559999,"quantity":2}' }]);
+same("one run is enough to tell an id from an amount", [JSON.parse(lost.body), lost.headers.location], [
+  { id: 7001050, ref: "ORD/7579-22/7000009", name: "order-bb22", phone: 5559999, quantity: 2, total: 1050, price: "42.00", message: "Order 7001050 placed" }, "/orders/7001050",
+]);
+
+const real = (id, shopId = 7) => ({ status: 201, headers: {}, sent: [], reply: JSON.stringify({ id, shopId, bon: id * 3 }) });
+const faked = (...runs) => ({ kind: "lose", key: order.key, nth: 0, part: null, runs });
+const guessed = (reply) => faked({ ...single, sent: [], headers: {}, reply }, twinOf({ ...single, sent: [], headers: {}, reply }));
+same("a second real run shows whether the guess was right", [
+  sameFault(guessed('{"id":1050,"name":"Mug"}'), faked({ ...real(1), reply: '{"id":1051,"name":"Mug"}' }, { ...real(1), reply: '{"id":1050,"name":"Mug"}' })),
+  sameFault(guessed(real(1050).reply), faked(real(1051), real(1050))), // "bon" says nothing, and "shopId" is fixed
+  sameFault(guessed('{"shopId":7}'), faked({ ...real(1), reply: '{"shopId":7}' }, { ...real(1), reply: '{"shopId":7}' })),
+], [true, false, false]);
+const restarted = [{ ...real(1), reply: '{"id":1050}' }, { ...real(1), reply: '{"id":1050}' }];
+same("the same number after a restart is no fixed one", [[], [{ ...real(1), reply: '{"id":1051}' }]].map((others) => sameFault(guessed('{"id":1050}'), faked(...restarted), others)), [false, true]);
+const signIn = forKeeping({ requests: [{ key: "POST /api/login", body: "secret", reply: "secret" }, { key: order.key, body: "mug", reply: "ok", headers: { "set-cookie": "secret", location: "/" } }] });
+same("no secret is kept on disk", [JSON.stringify(signIn).includes("secret"), signIn.requests[1].body, signIn.requests[1].headers], [false, "mug", { location: "/" }]);
 
 // ---- broken app: one repeat per fault, in the order of faultsFor(), and then a healthy one ----------
 const broken = (label, faults, expected, target = order, key = null, mode = "", intact = {}) => {
   const { verdict, note } = judgeBroken(target, [...faults, { broke: false, ...intact }].map((changes, repeat) => run({ ...changes, repeat })), { key, mode });
   same(label, note ? `${verdict}, noted` : verdict, expected);
 };
-broken("red both times", [failed, failed], "accepted");
+broken("red when the save is lost", [failed], "accepted");
 const later = { ...order, later: ["o.js:9"] };
-broken("red before it looked again", [failed, { ...failed, failedAt: "s.js:3" }], "accepted, noted", later);
-broken("red where it looked again", [failed, { ...failed, ...looked }], "accepted", later);
-broken("red with nothing broken as well", [failed, failed], "rejected", order, null, "", failed);
-broken("too early to send anything, broken or not", [{ ...failed, broke: false }, { ...failed, broke: false }], "rejected", order, null, "", failed);
-broken("skipped when nothing was broken", [failed, failed], "unproven", order, null, "", { status: "skipped" });
-broken("red, whichever save it was", [failed, failed], "accepted, noted", { ...order, varies: true });
-broken("green, whichever save it was", [failed, {}], "unproven", { ...order, varies: true });
-broken("green when the save fails", [{}, failed], "rejected");
-broken("green when the save is lost", [failed, {}], "rejected");
-broken("never sent again", [failed, { ...failed, broke: false }], "unproven");
-broken("cut short is not red", [failed, { status: "interrupted" }], "unproven");
-broken("silence about a tracker", [{}, {}], "unproven", tracker);
+broken("red before it looked again", [{ ...failed, failedAt: "s.js:3" }], "accepted, noted", later);
+broken("red where it looked again", [{ ...failed, ...looked }], "accepted", later);
+broken("red with nothing broken as well", [failed], "rejected", order, null, "", failed);
+broken("too early to send anything, broken or not", [{ ...failed, broke: false }], "rejected", order, null, "", failed);
+broken("skipped when nothing was broken", [failed], "unproven", order, null, "", { status: "skipped" });
+broken("red, whichever save it was", [failed], "accepted, noted", { ...order, varies: true });
+broken("green, whichever save it was", [{}], "unproven", { ...order, varies: true });
+broken("green when the save is lost", [{}], "rejected");
+broken("never sent again", [{ ...failed, broke: false }], "unproven");
+broken("cut short is not red", [{ status: "interrupted" }], "unproven");
+broken("stopped by the verifier while it waited", [{ ...failed, status: "timedOut", limited: true }], "accepted, noted");
+broken("out of time by its own limit", [{ ...failed, status: "timedOut", limited: false }], "accepted");
+broken("silence about a tracker", [{}], "unproven", tracker);
 broken("silence about a read", [{}, {}], "unproven", read);
 broken("silence about a read that was named", [{}, {}], "rejected", read, read.key);
 broken("a read that only its values give away", [failed, {}], "rejected", read, read.key);
 broken("a read that is not JSON", [failed, { broke: false }], "accepted", read, read.key);
-broken("blind to a second order", [failed, failed, {}], "rejected", order, order.key, "once");
-broken("the app may have seen it was the same order", [failed, failed, { doubt: "Same answer." }], "unproven", order, order.key, "once");
-broken("the app refuses a second order itself", [failed, failed, { broke: false, turnedAway: true }], "accepted, noted", order, order.key, "once");
-broken("notices a second order", [failed, failed, failed], "accepted", order, order.key, "once");
+broken("blind to a second order", [failed, {}], "rejected", order, order.key, "once");
+broken("the app may have seen it was the same order", [failed, { doubt: "Same answer." }], "unproven", order, order.key, "once");
+broken("the app refuses a second order itself", [failed, { broke: false, turnedAway: true }], "accepted, noted", order, order.key, "once");
+broken("notices a second order", [failed, failed], "accepted", order, order.key, "once");
 const half = { ...failed, part: "payment", marks: ["1050"] };
-broken("blind to a missing payment", [failed, failed, { ...half, status: "passed" }, failed], "rejected", order, order.key, "with payment");
-broken("notices a missing payment, and a wrong one", [failed, failed, half, failed], "accepted", order, order.key, "with payment");
-broken("blind to a wrong amount on the page", [failed, failed, half, { shown: true }], "rejected", order, order.key, "with payment");
-broken("a wrong amount that no page showed", [failed, failed, half, {}], "accepted, noted", order, order.key, "with payment");
-broken("an amount that may be an id", [failed, failed, half, { broke: false, figures: { wrong: [], skipped: ["amount"] } }], "accepted, noted", order, order.key, "with payment");
-broken("a payment without an amount", [failed, failed, half, { broke: false }], "accepted", order, order.key, "with payment");
-broken("but any order's would do", [failed, failed, { ...half, marks: [] }, failed], "accepted, noted", order, order.key, "with payment");
-broken("no payment was ever fetched", [failed, failed, { broke: false }, { broke: false }], "unproven", order, order.key, "with payment");
+broken("blind to a missing payment", [failed, { ...half, status: "passed" }, failed], "rejected", order, order.key, "with payment");
+broken("notices a missing payment, and a wrong one", [failed, half, failed], "accepted", order, order.key, "with payment");
+broken("blind to a wrong amount on the page", [failed, half, { shown: true }], "rejected", order, order.key, "with payment");
+broken("a wrong amount that no page showed", [failed, half, {}], "accepted, noted", order, order.key, "with payment");
+broken("an amount that may be an id", [failed, half, { broke: false, figures: { wrong: [], skipped: ["amount"] } }], "accepted, noted", order, order.key, "with payment");
+broken("a payment without an amount", [failed, half, { broke: false }], "accepted", order, order.key, "with payment");
+broken("but any order's would do", [failed, { ...half, marks: [] }, failed], "accepted, noted", order, order.key, "with payment");
+broken("no payment was ever fetched", [failed, { broke: false }, { broke: false }], "unproven", order, order.key, "with payment");
 broken("a refusal nobody misses", [{}], "rejected", refusal, order.key, "refused");
 broken("a refusal that is missed", [failed], "accepted", refusal, order.key, "refused");
 broken("a refusal that cannot be lifted", [{ broke: false }], "unproven", refusal, order.key, "refused");
 broken("silence about a save the app refused anyway", [{}], "unproven", refusal);
 const redirected = request("POST /orders", { status: 303, headers: { location: "/orders" } });
-broken("no further than the server's own message", [failed, failed], "accepted, noted", redirected);
-broken("past it, to the record", [failed, { ...failed, checks: 2 }], "accepted", redirected);
+broken("no further than the server's own message", [failed], "accepted, noted", redirected);
+broken("past it, to the record", [{ ...failed, asserts: [{ at: "s.js:3", ended: 20 }, { at: "s.js:4", ended: 30 }] }], "accepted", redirected);
+// One fault, the hardest, and a healthy run after it.
+const quickly = (label, changes, expected, target = order, mode = "") => {
+  const { verdict, note } = judgeBroken(target, [run({ ...changes }), run({ repeat: 1, broke: false })], { key: target.key, mode }, true);
+  same(`quickly: ${label}`, note ? `${verdict}, noted` : verdict, expected);
+};
+quickly("a lost save that is noticed", failed, "accepted");
+quickly("a lost save that is not", {}, "rejected");
+quickly("red before anything was broken", { ...failed, broke: false }, "unproven");
+quickly("notices a second order", failed, "accepted", order, "once");
+quickly("the app refuses a second order, and no list shows it", { broke: false, turnedAway: true }, "unproven", order, "once");
+const figures = { wrong: [80142], skipped: [] };
+quickly("notices a wrong amount", { ...half, figures }, "accepted", order, "with payment");
+quickly("blind to a wrong amount", { ...half, status: "passed", figures, shown: true }, "rejected", order, "with payment");
+quickly("a wrong amount that no page showed", { ...half, status: "passed", figures }, "unproven", order, "with payment");
+quickly("no amount, so the payment was left out", { ...half, status: "passed", figures: { wrong: [], skipped: [] } }, "rejected", order, "with payment");
+quickly("no payment was ever fetched", { broke: false }, "unproven", order, "with payment");
+quickly("blind to other names", {}, "rejected", { ...read, changeable: true });
+quickly("a read with nothing in it to change", failed, "accepted, noted", read);
+
 const absent = run({ lastCheck: 'Expect "not toBeVisible"' });
 same("absence is noted, unless a broken read showed that something had to be there", [absenceNote(absent, order) !== "", absenceNote(absent, read), absenceNote(run({ lastCheck: 'Expect "toBeVisible"' }), order)], [true, "", ""]);
 
 // ---- end to end, on a borrowed Playwright ---------------------------------
 const project = process.argv[2];
 /** Runs one of the two specs in examples/flow. @param {string[]} args @param {string} spec @param {number} extra scenarios without a test */
-async function endToEnd(args, spec, extra) {
+async function endToEnd(args, spec, extra, repeat) {
   const root = mkdtempSync(join(tmpdir(), "playwright-dialect-verify-"));
   try {
     const playwright = dirname(createRequire(join(resolve(project), "package.json")).resolve("@playwright/test/package.json"));
     cpSync(join(KIT, "examples", "flow"), root, { recursive: true });
     writeFileSync(join(root, "package.json"), '{ "type": "module" }\n');
-    symlinkSync(join(playwright, "..", ".."), join(root, "node_modules"), "junction");
+    mkdirSync(join(root, "node_modules")); // of its own, because that is where healthy runs are kept
+    symlinkSync(join(playwright, ".."), join(root, "node_modules", "@playwright"), "junction");
     const port = await new Promise((done) => {
       const server = createServer().listen(0, () => {
         const { port: free } = server.address();
         server.close(() => done(free));
       });
     });
-    const verify = spawn(process.execPath, [join(KIT, "checks", "verify-flow.js"), ...args, "--repeat=2", "--json"], { cwd: root, env: { ...process.env, PORT: String(port) } });
+    const verify = spawn(process.execPath, [join(KIT, "checks", "verify-flow.js"), ...args, `--repeat=${repeat}`, "--json"], { cwd: root, env: { ...process.env, PORT: String(port) } });
     let [stdout, stderr] = ["", ""];
     verify.stdout.on("data", (chunk) => (stdout += chunk));
     verify.stderr.on("data", (chunk) => (stderr += chunk));
@@ -316,8 +362,10 @@ test("a browser with a profile", async () => { const context = await chromium.la
 if (project) {
   await Promise.all([
     guardsLiveSystems(),
-    endToEnd(["spec/placeOrder.spec.js"], "placeOrder.spec.js", 0),
-    endToEnd(["--contract", "playwright-flows"], "contract.spec.js", 1), // one scenario has no test, on purpose
+    ...[1, 2].flatMap((repeat) => [
+      endToEnd(["spec/placeOrder.spec.js"], "placeOrder.spec.js", 0, repeat),
+      endToEnd(["--contract", "playwright-flows"], "contract.spec.js", 1, repeat), // one scenario has no test, on purpose
+    ]),
   ]);
 }
 

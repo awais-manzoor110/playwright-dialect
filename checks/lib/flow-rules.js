@@ -9,6 +9,13 @@ const INCIDENTAL =
 const UUID = /^[\da-f]{8}-([\da-f]{4}-){3}[\da-f]{12}$/i;
 /** Trackers get nothing from a verifier. They are cut off without a word, wherever they live. */
 export const TELEMETRY = /google-analytics|googletagmanager|sentry|segment\.(io|com)|posthog|datadog|newrelic|hotjar|[/_.-](analytics|telemetry|metrics|collect|track(ing)?|envelope|beacon|heartbeat)([/_.?-]|$)/i;
+/**
+ * How much longer than on a healthy app a test may take once its request is broken, in ms. One that waits for
+ * what will never come would otherwise sit out its own limit, often minutes, in every broken run.
+ * ponytail: the same for every project. A test that swallows a longer wait and then passes would look red; the
+ * report says where a test was stopped. Make it a flag if that bites.
+ */
+export const PATIENCE = 60_000;
 /** Headers that describe one particular reply, or would put the page in another run's session. */
 const NOT_REPLAYED = /^(set-cookie|date|age|expires|etag|last-modified|connection|keep-alive|transfer-encoding|content-(length|encoding))$/;
 
@@ -192,6 +199,79 @@ export function unsavedReply([first, second], sentNow) {
   };
 }
 
+/** What an app calls a value that it hands out itself, and that a test therefore cannot know. */
+const HANDED_OUT = /(^|[_-])(id|uuid|guid|no|nr|number|ref|reference|slug)$|(I[dD]|Uuid|Guid|No|Nr|Number|Ref|Reference|Slug)$/;
+
+/**
+ * One healthy run shows no difference between what is fixed and what the app made up, so this guesses the second:
+ * the same reply, with other values where the app hands them out. For `unsavedReply`, which needs two. It goes by the
+ * names of the fields, and may be wrong: once there is a second real run, `sameFault` says whether it was.
+ * @param {{ status: number, headers: Record<string, string>, reply: string, sent: any[] }} run
+ */
+export function twinOf(run) {
+  const made = new Set();
+  const note = (value, name) => {
+    if (value !== null && typeof value === "object") for (const [k, v] of Object.entries(value)) note(v, Array.isArray(value) ? name : k);
+    else if (HANDED_OUT.test(name)) for (const word of String(value).match(/[\w.-]+/g) ?? []) if (looksGenerated(word)) made.add(word);
+  };
+  const reply = parse(run.reply);
+  note(reply, "");
+  for (const word of `${run.reply} ${run.headers.location ?? ""}`.match(/[\w-]+/g) ?? []) if (UUID.test(word)) made.add(word);
+  for (const word of (run.headers.location ?? "").split(/[/?&=#]/)) if (looksGenerated(word)) made.add(word);
+  // A number the test typed in has to differ as well, or it would pass for a fixed one.
+  const typed = new Set([...inputs(run.sent).values()].filter((value) => /^\d+$/.test(value)));
+  const other = (text) => text.replace(/[\w.-]+/g, (word) => (made.has(word) || typed.has(word) ? invent(word) : word));
+  // Only by name for a number: an amount may happen to be the same as an id.
+  const change = (value, name) => {
+    if (Array.isArray(value)) return value.map((v) => change(v, name));
+    if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, change(v, k)]));
+    if (typeof value === "string") return other(value);
+    return typeof value === "number" && (typed.has(String(value)) || (HANDED_OUT.test(name) && made.has(String(value)))) ? Number(invent(String(value))) : value;
+  };
+  return {
+    ...run,
+    headers: { ...run.headers, ...(run.headers.location && { location: other(run.headers.location) }) },
+    reply: reply === null ? other(run.reply) : JSON.stringify(change(reply, "")),
+    sent: run.sent.map(({ path, body }) => ({ path: other(path), body: body === null ? null : other(body) })),
+  };
+}
+
+/** Which words of a reply does `unsavedReply` make up, given these two runs? */
+function madeUpBy([first, second]) {
+  if (!second) return "";
+  const lost = unsavedReply([first, second], first.sent);
+  const mask = (before = "", after = "") => {
+    const [old, now] = [before, after].map((text) => text.match(/[\w.-]+/g) ?? []);
+    return old.length === now.length ? old.map((word, i) => (word === now[i] ? "." : "x")).join("") : after;
+  };
+  return `${mask(first.reply, lost.body)} ${mask(first.headers.location, lost.headers.location)}`;
+}
+
+/**
+ * Was a test broken the way it should have been, now that a second real run has shown what the app makes up?
+ * An app that starts afresh for each run hands out the same number twice, which then looks fixed. The replies that
+ * other tests got since, from one and the same app, show that it is not.
+ * @param {any} tried @param {any} right @param {any[]} [others]
+ */
+export function sameFault(tried, right, others = []) {
+  if (!["kind", "key", "part", tried.read ? "move" : "nth"].every((name) => tried[name] === right[name])) return false;
+  if (!["lose", "accept"].includes(tried.kind)) return true;
+  const [guess, real] = [madeUpBy(tried.runs), madeUpBy(right.runs)];
+  if (guess.length !== real.length) return false;
+  const differs = others.map((other) => madeUpBy([right.runs[0], other])).filter((mask) => mask.length === guess.length);
+  return [...guess].every((mark, i) => mark === real[i] || (mark === "x" && differs.some((mask) => mask[i] === "x")));
+}
+
+/** What of a healthy run may be written to disk: no cookies, and nothing that was typed or answered at a sign-in. */
+export const forKeeping = (row) => ({
+  ...row,
+  requests: row.requests.map((request) => ({
+    ...request,
+    ...(INCIDENTAL.test(request.key) && { body: null, reply: null }),
+    ...(request.headers && { headers: Object.fromEntries(Object.entries(request.headers).filter(([name]) => !NOT_REPLAYED.test(name))) }),
+  })),
+});
+
 /**
  * The reply to a read, with every name and number in it changed. Null when there is nothing to change.
  * @param {string} text
@@ -214,11 +294,12 @@ export function wrongReply(text) {
 
 /**
  * What the app itself gave a new record, such as its order number: the values that differ between two
- * healthy replies and were not typed in. That is how the record can be found in a later reply.
+ * healthy replies and were not typed in. That is how the record can be found in a later reply. After one healthy
+ * run, `reply` itself is the second.
  * @param {any[]} runs @param {string} reply @param {{ path: string, body: string | null }[]} sentNow
  */
 export function marksOf(runs, reply, sentNow) {
-  const [first, second, now] = [...runs.map((r) => r.reply), reply].map((text) => inputs([{ path: "", body: text }]));
+  const [first, second, now] = [runs[0].reply, runs[1]?.reply ?? reply, reply].map((text) => inputs([{ path: "", body: text }]));
   const typed = new Set(inputs(sentNow).values());
   return [...now].filter(([at, value]) => first.get(at) !== second.get(at) && !typed.has(value) && looksGenerated(value) && value !== invent(value)).map(([, value]) => value);
 }
@@ -350,12 +431,24 @@ const FAULTS = {
   accept: "is accepted after all",
 };
 
-/** @param {any} request @param {string} [mode] @returns {(keyof typeof FAULTS)[]} */
-export function faultsFor(request, mode = "") {
+/**
+ * Only what can tell more than the others, because each costs a run. A save that fails is not among them: nothing
+ * is kept then either, and the page says so as well, so whoever misses that also misses a lost one.
+ *
+ * `quick` leaves only the one that is hardest to notice. Who sees a second order, or a wrong amount, also sees that
+ * there is none. A part without a figure to get wrong is left out instead, in that same run.
+ * @param {any} request @param {string} [mode] @param {boolean} [quick] @returns {(keyof typeof FAULTS)[]}
+ */
+export function faultsFor(request, mode = "", quick = false) {
+  if (quick) {
+    const [first, ...others] = faultsFor(request, mode);
+    if (first !== "fail" || others.length === 0) return [others.at(-1) ?? first];
+    return [request.changeable || (typeof request.reply === "string" && wrongReply(request.reply) !== null) ? "wrong" : "fail"];
+  }
   if (wasRefused(request)) return ["accept"];
   if (!succeeded(request)) return ["fail"];
-  if (request.save === false) return ["fail", "wrong"];
-  return mode === "once" ? ["fail", "lose", "twice"] : partOf(mode) ? ["fail", "lose", "partial", "misstated"] : ["fail", "lose"];
+  if (request.save === false) return request.page ? ["fail"] : ["fail", "wrong"]; // a page the server writes has no values to change
+  return mode === "once" ? ["lose", "twice"] : partOf(mode) ? ["lose", "partial", "misstated"] : ["lose"];
 }
 
 /** The checks a test makes after the request once it has gone to look again: a reload, another page, another user. */
@@ -382,7 +475,7 @@ export function judgeHealthy(runs, { key: named, mode = "", lasts }) {
   }
   const bad = runs.filter((r) => !r.ok);
   if (bad.length === runs.length) {
-    return reject(`It failed all ${runs.length} healthy runs, so either the test is wrong or the app is. ${bad[0].failedAt} ${bad[0].error}`);
+    return reject(`It failed ${runs.length === 1 ? "on a healthy app" : `all ${runs.length} healthy runs`}, so either the test is wrong or the app is. ${bad[0].failedAt} ${bad[0].error}`);
   }
   if (bad.length > 0) {
     return reject(
@@ -437,7 +530,7 @@ export function judgeHealthy(runs, { key: named, mode = "", lasts }) {
     replies = finals.flatMap((final, i) => repliesTo(final, [runs[i]]));
     Object.assign(request, { nth: Math.min(...finals.map((r) => r.nth)), varies: true });
   }
-  if (faultsFor(request).includes("lose") && replies.length < 2) {
+  if (faultsFor(request).includes("lose") && replies.length < Math.min(2, runs.length)) {
     return unproven(`The reply to ${request.key} could not be recorded, so a lost save could not be imitated. ${request.trouble ?? "If this was not Chromium, try it there."}`);
   }
   return { request, replies };
@@ -446,16 +539,27 @@ export function judgeHealthy(runs, { key: named, mode = "", lasts }) {
 /**
  * Second half: what happened when that request was broken. `runs` hold the fault's index in
  * `repeat`, and `broke` once the fault was really applied. In the repeats after the last fault
- * nothing was broken, so going red there takes the meaning out of every other red.
- * @param {any} request @param {any[]} runs @param {{ key: string | null, mode?: string }} wanted
+ * nothing was broken, so going red there takes the meaning out of every other red. `limited` says that the
+ * verifier shortened the time the test had, see PATIENCE.
+ * With `quick` there is one fault, see `faultsFor`.
+ * @param {any} request @param {any[]} runs @param {{ key: string | null, mode?: string }} wanted @param {boolean} [quick]
  */
-export function judgeBroken(request, runs, { key: named, mode = "" }) {
+export function judgeBroken(request, runs, { key: named, mode = "" }, quick = false) {
   const { key } = request;
   const assumed = named ? "" : ` ${key} was assumed to be the request that matters; name another with --request.`;
   const seen = {};
   const notes = [];
-  const faults = faultsFor(request, mode);
+  const faults = faultsFor(request, mode, quick);
   const part = partOf(mode);
+  const noteSkipped = (figures) => {
+    const skipped = [...new Set(figures?.skipped)];
+    if (skipped.length > 0) notes.push(`No wrong figure was tried in the ${part}, because every number in it differs per run, as an id does: ${skipped.join(", ")}. If one of them is an amount, nothing shows that the test would notice a wrong one. Have the test use a fixed price and quantity, so that it is the same every time.`);
+  };
+  if (quick && faults[0] === "misstated" && !runs[0]?.figures?.wrong.length) {
+    faults[0] = "partial"; // no figure to get wrong, so the part was left out
+    noteSkipped(runs[0]?.figures);
+  }
+  const phrase = (fault) => FAULTS[fault].replace("other part", part ?? "");
   const intact = runs.filter((r) => r.repeat >= faults.length);
   const fell = intact.find((r) => ["failed", "timedOut"].includes(r.status));
   const noProof =
@@ -466,10 +570,9 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
   for (const [index, fault] of faults.entries()) {
     const tries = runs.filter((r) => r.repeat === index && r.broke && ["passed", "failed", "timedOut"].includes(r.status));
     if (tries.length === 0) {
-      if (fault === "wrong") continue; // not JSON, or nothing in it: that it can fail is all there is to show
+      if (fault === "wrong" && !quick) continue; // not JSON, or nothing in it: that it can fail is all there is to show
       if (fault === "misstated") {
-        const skipped = [...new Set(runs.find((r) => r.repeat === index)?.figures?.skipped)];
-        if (skipped.length > 0) notes.push(`No wrong figure was tried in the ${part}, because every number in it differs per run, as an id does: ${skipped.join(", ")}. If one of them is an amount, nothing shows that the test would notice a wrong one. Have the test use a fixed price and quantity, so that it is the same every time.`);
+        noteSkipped(runs.find((r) => r.repeat === index)?.figures);
         continue;
       }
       if (runs.some((r) => r.repeat === index && r.turnedAway)) {
@@ -484,6 +587,8 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
       );
     }
     [seen[fault]] = tries;
+    const cut = tries.find((r) => r.status === "timedOut" && r.limited);
+    if (cut) notes.push(`When ${key} ${phrase(fault)}, the test was stopped${cut.failedAt && ` at ${cut.failedAt}`}, still waiting ${PATIENCE / 1000} seconds after a healthy run would have been over. Read whether that wait could have ended well.`);
     const green = tries.find((r) => r.status === "passed");
     if (!green) continue;
     if (fault === "misstated" && !green.shown) {
@@ -517,8 +622,9 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
     );
   }
   if (noProof) return noProof;
+  if (Object.keys(seen).length === 0) return unproven(notes.join(" ")); // what was tried could not be seen by any test
   if (!intact.some((r) => r.status === "passed")) return unproven("It was not run on a healthy app among its broken runs, so nothing shows that it went red for the fault.");
-  const { fail, lose, partial, accept: accepted } = seen;
+  const { lose, partial, accept: accepted } = seen;
   if (partial?.marks.length === 0) notes.push(`The reply to ${key} holds nothing to tell the new record by, so the ${part} was left out of every record.`);
   if (request.varies) notes.push(`${key} is not sent equally often in every run, so earlier saves were broken along with the last. See whether it went red at the step this is about.`);
   // The first red check ends a test, so what comes after it has not been seen to notice anything.
@@ -527,11 +633,13 @@ export function judgeBroken(request, runs, { key: named, mode = "" }) {
     notes.push(`It went red at ${cutShort.failedAt || "an earlier step"}, before it looked again, so these later checks were not seen to fail: ${[...new Set(request.later)].join(", ")}. Read them.`);
   }
   if (request.page && request.save === false) notes.push(`${key} is a page the server writes, so only a page that fails could be imitated, not one with wrong contents.`);
+  else if (quick && seen.fail && request.save === false) notes.push(`The reply to ${key} held nothing that could be changed, so it only failed. Read whether the test checks what the page shows.`);
   // The message after a redirect is the server's own, so a lost save goes without it.
-  if (lose && isRedirect(request) && lose.checks <= fail.checks) {
+  const lostAt = lose?.requests.find((r) => isNamed(r, named ?? key))?.at ?? 0;
+  if (lose && isRedirect(request) && lose.asserts.filter((check) => check.ended >= lostAt).length <= 1) {
     notes.push(`The app answers ${key} with a redirect, so a "saved" message comes from the server and was missing too. Make sure the test checks the saved record, not only that message.`);
   }
-  return accept(`Goes red when ${key} ${Object.keys(seen).map((fault) => FAULTS[fault].replace("other part", part ?? "")).join(", and when it ")}.`, notes.join(" "));
+  return accept(`Goes red when ${key} ${Object.keys(seen).map(phrase).join(", and when it ")}.`, notes.join(" "));
 }
 
 const ABSENCE = " A check that something is absent also passes on an empty page. Give the same user something that has to be there, check that first, and then that the other is not.";
