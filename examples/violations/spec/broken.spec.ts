@@ -8,7 +8,7 @@
 // Note the annotations themselves mention rule names and `waitForTimeout(` in prose without
 // tripping anything: the scanner separates comments from code before any rule runs.
 import { expect, test } from "@playwright/test";
-import BrokenPage from "../pageObjects/brokenPage";
+import BrokenPage, { soft } from "../pageObjects/brokenPage";
 
 test.describe.only("Broken spec — every invariant violated on purpose", () => {   // expect: no-focused-test
   test("does everything wrong", async ({ page }) => {
@@ -63,7 +63,14 @@ test.describe.only("Broken spec — every invariant violated on purpose", () => 
     await expect.configure({ soft: true })(todoPage.rows).toHaveText("Buy milk"); // expect: no-inline-expect-in-spec
     expect.configure({ timeout: 1000 })(todoPage.rows).toHaveText("Buy milk");   // expect: no-missing-await, no-inline-expect-in-spec
     const softly = expect.configure({ soft: true });                             // expect: no-inline-expect-in-spec
-    await softly(todoPage.rows).toHaveText("Buy milk");                          // expect: none
+    await softly(todoPage.rows).toHaveText("Buy milk");                          // expect: no-inline-expect-in-spec
+    softly(todoPage.rows).toBeVisible();                                         // expect: no-missing-await, no-inline-expect-in-spec
+  });
+
+  test("asserts through a helper set up in another file", async ({ page }) => {  // expect: none
+    const todoPage = new BrokenPage(page);
+    await soft(todoPage.rows).toHaveText("Buy milk");                            // expect: no-inline-expect-in-spec
+    await todoPage.getRowText(Number("1").toFixed());                            // expect: none
   });
 
   test.skip("comes back one day", async ({ page }) => {                          // expect: no-skipped-test

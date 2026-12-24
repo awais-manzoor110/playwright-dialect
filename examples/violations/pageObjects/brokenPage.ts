@@ -2,6 +2,9 @@
 // `private` modifier as an internal marker alongside `#` and `_`.
 import { Locator, Page, expect } from "@playwright/test";
 
+/** An expect under another name, for the spec to import. */
+export const soft = expect.configure({ soft: true });
+
 export default class BrokenPage {
   constructor(public readonly page: Page) {}
 

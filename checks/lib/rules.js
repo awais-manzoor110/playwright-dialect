@@ -39,6 +39,8 @@ const WAITING_MATCHER =
   /^(?:toBe(?:Attached|Checked|Disabled|Editable|Empty|Enabled|Focused|Hidden|InViewport|OK|Visible)|toContain(?:Class|Text)|toHave(?:Accessible\w+|Attribute|Class|Count|CSS|Id|JSProperty|Role|Screenshot|Text|Title|URL|Values?)|toMatchAriaSnapshot|toPass)$/;
 /** Every way to start an assertion: expect(), expect.soft(), expect.poll() and expect.configure()(). */
 const EXPECT_CALL = /(?<![\w.$])expect\s*(?:\.\s*(?:soft|poll|configure)\s*)?\(/g;
+/** What an assertion ends in. JavaScript's own toString(), toFixed() and the like are not among them. */
+const MATCHER = /^to(?:Be|Contain|Equal|Have|Match|Pass|StrictEqual|Throw)(?![a-z])/;
 /** Method names that promise the page was checked. `checkout` and `checkbox` promise nothing. */
 const CHECKS = /expect|assert|verif|validat|should|confirm|ensure|wait|check(?!out|box|ed)/i;
 const NAMED_AS_ASSERTION = /^[#_]?(?:expect|assert|verify)(?![a-z])/;
@@ -173,8 +175,17 @@ export function analyse({ filePath, source, kind, isSpecPath }) {
     }
     return rest;
   };
-  /** @param {string} code @returns {string[]} the name of everything called in a stretch of code, where expect.soft() and the like are expect too */
-  const calledIn = (code) => [...code.replace(EXPECT_CALL, "expect(").matchAll(/([\w$]+)\s*\(/g)].map((m) => m[1]);
+  /** @param {string} code @returns {string[]} the name of everything called in a stretch of code */
+  const calledIn = (code) => [...code.matchAll(/([\w$]+)\s*\(/g)].map((m) => m[1]);
+  /** Where an assertion starts, whatever its name: softExpect(row).toBeVisible() is one too, wherever it was set up. */
+  const assertions = [...new Set([
+    ...codeMatches(EXPECT_CALL),
+    ...codeMatches(/(?<![\w.$#])(?!(?:await|return|typeof|void|yield|throw|in|of|case|if|while|for|switch|catch|function)\b)[\w$]+\s*\(/)
+      .filter((offset) => callsAlong(offset).some((call) => MATCHER.test(call.name))),
+  ])];
+  /** True when something from `start` to `end` asserts: an assertion, or a method named like one. */
+  const assertsWithin = (start, end) => assertions.some((offset) => offset >= start && offset < end) ||
+    calledIn(t.code.slice(start, end)).some((name) => NAMED_AS_ASSERTION.test(name));
   /** True when nothing takes the value of the expression at `offset`: no await, no return, no list. */
   const isDiscarded = (offset) => {
     const before = t.code.slice(Math.max(0, offset - 400), offset);
@@ -200,7 +211,7 @@ export function analyse({ filePath, source, kind, isSpecPath }) {
   for (const offset of codeMatches(/\bpage\s*\.\s*pause\s*\(|\$x\s*\(/)) {
     add(offset, "no-page-pause", "error", "page.pause() / $x() left in the file — it hangs or bypasses the run in CI.");
   }
-  for (const offset of codeMatches(EXPECT_CALL)) {
+  for (const offset of assertions) {
     const calls = callsAlong(offset);
     const matcher = calls.findIndex((call) => /^to[A-Z]/.test(call.name));
     if (matcher === -1) continue;
@@ -225,7 +236,7 @@ export function analyse({ filePath, source, kind, isSpecPath }) {
     const open = t.code.indexOf("{", offset);
     const attempt = t.code.slice(open, matchBrace(t.code, open));
     const handler = /^\s*catch\s*(?:\([^)]*\)\s*)?(?=\{)/.exec(t.code.slice(open + attempt.length));
-    if (!handler || !calledIn(attempt).some((name) => NAMED_AS_ASSERTION.test(name)) || /\b(?:return|break|continue)\b/.test(attempt)) continue;
+    if (!handler || !assertsWithin(open, open + attempt.length) || /\b(?:return|break|continue)\b/.test(attempt)) continue;
     const at = open + attempt.length + handler[0].length;
     // Logging is not handling. Anything else, a retry or a fallback, is a decision to leave alone.
     const handled = t.code.slice(at + 1, matchBrace(t.code, at) - 1).replace(/\b(?:console|logger|log)\s*\.\s*\w+\s*\([^;\n]*\)?/g, "").replace(/[\s;]/g, "");
@@ -280,7 +291,7 @@ export function analyse({ filePath, source, kind, isSpecPath }) {
       add(offset, "no-direct-locators-in-spec", "error",
         "Direct getBy* locator in a spec. Move it into a page-object method (invariant 3).");
     }
-    for (const offset of codeMatches(EXPECT_CALL)) {
+    for (const offset of assertions) {
       add(offset, "no-inline-expect-in-spec", "error",
         "expect(...) called directly in a spec. Wrap it in a page-object assertion method (invariant 3).");
     }
@@ -307,8 +318,8 @@ export function analyse({ filePath, source, kind, isSpecPath }) {
       }
     }
     for (const offset of codeMatches(/(?<![\w.$])test\s*(?:\.\s*(?:only|fail)\s*)*\(/)) {
-      const { code } = argumentsAt(offset);
-      if (!/=>|\bfunction\b/.test(code)) continue;
+      const { start, end, code } = argumentsAt(offset);
+      if (!/=>|\bfunction\b/.test(code) || assertsWithin(start, end)) continue;
       if (calledIn(code).some((name) => CHECKS.test(name) || /visible|hidden|displayed|equal|contain|match/i.test(name) || /^sees?[A-Z]/.test(name))) continue;
       add(offset, "no-assertionless-test", "warning",
         "Nothing in this test is named like an assertion, so it may pass on a broken app. End on what the user should see (invariant 7).");
@@ -327,7 +338,7 @@ export function analyse({ filePath, source, kind, isSpecPath }) {
       const end = t.code[open] === "{" ? matchBrace(t.code, open) : t.code.indexOf(";", open);
       if (end === -1 || /^\s*else\b/.test(t.code.slice(end))) continue;
       if (!/\bawait\b/.test(condition.code) && !reads.some((name) => new RegExp(`(?<![\\w.$])${name.replace(/\$/g, "\\$")}\\b`).test(condition.code))) continue;
-      if (!calledIn(t.code.slice(open, end)).some((name) => NAMED_AS_ASSERTION.test(name))) continue;
+      if (!assertsWithin(open, end)) continue;
       add(offset, "no-conditional-assertion", "warning",
         "This assertion only runs if the page already looks a certain way; if not, the test passes without checking. Assert that state instead of asking for it (invariant 7).");
     }
