@@ -46,6 +46,7 @@ elements are located) belongs to the project and is *read*, never assumed.
    only exception is an item with no identity at all — mark it `// index ok: <reason>`.
 3. **A spec contains only imports, test structure, and page-object calls.** Zero `page.*`, zero
    `expect(...)` — assertions are page-object methods too, so a UI refactor is a one-file fix.
+   The spec passes in the value it expects: `expectTotal("42.00")`, never `expectCorrectTotal()`.
 4. **Page-object methods are reusable and exactly one of three kinds** — action (does, returns
    nothing) / query (reads, returns a value) / assertion (asserts, throws). No bare boolean
    parameter (use a named-state union: `"shown" | "hidden"`), no near-duplicate of an existing
