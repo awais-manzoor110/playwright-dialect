@@ -86,6 +86,7 @@ hold or were left out of the run, and any whose test uses something you changed 
 This is all the user sees, so it has to be enough to review by:
 
 1. **The outcome** in one sentence: proven, or not and why. Never call it proven if the last verdict did not.
+   Proven means on screen: write "proven on screen", and that neither the database nor a payment record was checked.
 2. **A table**, one row per scenario: the test (file:line), the bug it would catch, and the verdict: proven, accepted by
    reading only, or red because of an app bug.
 3. **App bugs**, each with steps, expected and actual. For an issue: whether the test catches it.
