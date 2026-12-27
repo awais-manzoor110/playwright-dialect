@@ -38,6 +38,13 @@ POST /ajax.php?action=save. After it, in brackets:
     none          the scenario needs no request at all
 
 Nothing can be broken in the last two, so someone has to read those tests.
+
+**Backend:** is a line you add under **Catches:**, only when the page can look right while something behind it is wrong:
+
+    - **Backend:** the payment provider holds $42.00 for this order. Checked by `tests/api/payment.spec.ts`
+
+Without "checked by" and a file or a link, it is a warning that a backend test is still needed. It never fails a run.
+A (with ...) scenario is asked for this line. Write "none" when the page shows all there is.
 -->
 
 ## Not tested

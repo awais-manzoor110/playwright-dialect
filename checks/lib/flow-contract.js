@@ -14,6 +14,10 @@ const WITH = "with <field>";
 const LEFT_OUT = /^not tested$/i;
 /** Under **Lasts:**, when there is nothing to find later. */
 const NOTHING = /^(?:(?:none|nothing|n\/a)\b|-$)/i;
+/** Under **Backend:**, when the page shows all there is to it. "None of the pages show it" is something else. */
+const NOT_NEEDED = /^(?:none|n\/a|-)(?:[.,:;]|$)/i;
+/** A file or a link has to follow: "to be checked by a backend test" names none. */
+const NAMED_TEST = /\bchecked by:?\s+`?[^\s`]*[./][^\s`]+/i;
 const EMPTY = /^(?:<.*>|tbd|todo|\?+|\.{3}|…)?$/is;
 
 /**
@@ -84,6 +88,7 @@ export function parseContract(source) {
   const scenarios = rest.filter((s) => !LEFT_OUT.test(s.title));
   if (scenarios.length === 0) complain(header.line, "it has no scenarios: add a `## <what the test proves>` for each");
   const titles = new Set();
+  const warnings = [];
   for (const scenario of scenarios) {
     const { title, line, fields } = scenario;
     if (EMPTY.test(title)) complain(line, "a scenario has no title");
@@ -103,9 +108,15 @@ export function parseContract(source) {
     if (saves && !scenario.lasts) {
       complain(line, `"${title}" saves something, so **Lasts:** has to say where the result can still be found afterwards`);
     }
+    const backend = (fields.Backend ?? "").replace(/\s+/g, " ").trim();
+    if (EMPTY.test(backend)) {
+      if (partOf(mode)) warnings.push(`"${title}" saves two things at once. Say under **Backend:** what a page cannot show of that, such as the payment record, or "none".`);
+    } else if (!NOT_NEEDED.test(backend) && !NAMED_TEST.test(backend)) {
+      warnings.push(`"${title}" can only be proven on screen. It names no backend test yet for this: ${backend}`);
+    }
   }
-  const warnings = scenarios.some((s) => ["once", "refused", "never sent"].includes(s.request?.mode))
-    ? []
-    : ["Every scenario is one where all goes well. Add what a user runs into: a refusal, a double click, a mistake in the form."];
+  if (!scenarios.some((s) => ["once", "refused", "never sent"].includes(s.request?.mode))) {
+    warnings.push("Every scenario is one where all goes well. Add what a user runs into: a refusal, a double click, a mistake in the form.");
+  }
   return { title: header.title, scenarios, problems, warnings };
 }

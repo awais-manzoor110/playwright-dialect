@@ -67,6 +67,10 @@ const good = parseContract(contract(scenario("It is kept", "POST /o"), scenario(
 same("a complete contract", [good.title, good.problems, good.warnings, good.scenarios.map((s) => s.title)], ["Order", [], [], ["It is kept", "Only one"]]);
 same("a field runs on over the next line", good.scenarios[0].fields.Do, "order\ntwo of them");
 same("only the happy path is worth a warning", parseContract(contract(scenario("It is kept", "POST /o"))).warnings.length, 1);
+const advice = (backend, request = "POST /o") => parseContract(contract(`${scenario("It is paid", request)}${backend && `\n- **Backend:** ${backend}`}`, scenario("Only one", "POST /o (once)"))).warnings;
+same("a backend test that nobody named", ["the provider holds $42.00", "the provider holds $42.00,\n  to be checked by a backend test", "None of the pages show the refund"].map((text) => advice(text).length), [1, 1, 1]);
+same("one that is named, or not needed", ["$42.00 is settled. Checked by `api/payment.spec.ts`", "checked by https://ci.shop.test/payments", "none", "None: the page shows it all"].flatMap((text) => advice(text, "POST /o (with payment)")), []);
+same("two saves in one ask for a decision", [advice("", "POST /o (with payment)"), advice("<what else>", "POST /o (with payment)"), advice("")].map((list) => list.length), [1, 1, 0]);
 same("nothing to hold a test to", complaints("# Order").length, 3);
 same("a save that lasts nowhere", complaints(contract(scenario("It is kept", "POST /o", "nothing"))).length, 1);
 same("two of the same name", complaints(contract(scenario("Kept", "GET /o"), scenario("kept", "GET /o"))).length, 1);
