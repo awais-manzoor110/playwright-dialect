@@ -89,9 +89,11 @@ This is all the user sees, so it has to be enough to review by:
    Proven means on screen: write "proven on screen", and that neither the database nor a payment record was checked.
 2. **A table**, one row per scenario: the test (file:line), the bug it would catch, and the verdict: proven, accepted by
    reading only, or red because of an app bug.
-3. **App bugs**, each with steps, expected and actual. For an issue: whether the test catches it.
-4. **What you changed**, file by file, with anything in the app's own source first.
-5. **Decisions and open questions** the user should look at, what is not tested, and the command to run the tests.
+3. **Still needs a backend test**, when the contract or the verifier says so: a warning per scenario, with what its **Backend** line says has to be
+   checked. Offer to write that test, but do not start on it by yourself.
+4. **App bugs**, each with steps, expected and actual. For an issue: whether the test catches it.
+5. **What you changed**, file by file, with anything in the app's own source first.
+6. **Decisions and open questions** the user should look at, what is not tested, and the command to run the tests.
 
 **Later, one more scenario or a change to one?** The same steps, for that scenario only, and with new agents. Never send a message to
 one that has finished: it reads its whole earlier conversation again, which costs far more than the contract and the change do.

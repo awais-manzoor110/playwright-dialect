@@ -562,6 +562,18 @@ With a contract the verifier is stricter. The test needs an assertion, the reque
 contract says, and if **Lasts** promises something, the test has to look again after the request: a reload,
 another page or another user. A skipped test or a `test.fail()` covers nothing.
 
+**When a page is not enough.** A page can say "paid" while the payment provider holds another amount. Where the planner sees that a page
+alone cannot settle it, it adds a line to the scenario that says what else has to be checked:
+
+```markdown
+- **Backend:** the payment provider holds 24.00 for this order
+```
+
+The kit then warns that the scenario needs a backend test as well, and so does the report, until the line ends with that test:
+`Checked by tests/api/payment.spec.ts`. A scenario that saves two things at once, `(with payment)`, is always asked for this line; write "none" if
+the page shows all there is. It is a warning and never fails a run. The kit does not run the backend test, and
+the script does not know whether it checks enough: the verifier agent reads it if it is in the same repository.
+
 With `--team` the contracts are committed, and CI breaks the app under their tests on every pull request.
 A test that no longer notices a broken save, or no longer looks again, turns that check red. One that merely
 stops checking a total does not: that takes a reader.

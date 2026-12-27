@@ -35,6 +35,9 @@ Then open the test of every scenario, and what it calls:
 
 A scenario that fails here does not hold. It goes in the report as it is, and stays out of the run.
 
+**Backend** is no promise of these tests, so it never decides whether a scenario holds. If it names a test in this repo, open that
+one: does it check the value the line states? If the line names none, or one that does not, that is a warning for the report.
+
 ## 2. Run the proof
 
     node <kit>/checks/verify-flow.js --contract <path> --json <options you were given>
@@ -85,4 +88,4 @@ For each scenario that does not hold, one of:
 
 First line: `PROVEN` if every scenario holds and none is missing, otherwise `NOT PROVEN`. Then one line per scenario: its
 title, `holds` or whose problem it is, and the evidence (file:line, or the line from the result). Name
-separately what you accepted by reading alone, and what you left out of the run. Nothing else.
+separately what you accepted by reading alone, what you left out of the run, and each scenario that still needs a backend test. Nothing else.

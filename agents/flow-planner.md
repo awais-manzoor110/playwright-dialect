@@ -63,10 +63,16 @@ that tells it apart, as in `POST /ajax.php?action=save`. If several requests mat
 **Lasts** is held against the test: unless it says "nothing", the test has to reload, open another page or
 come back as another user, and check there.
 
-Then run this until it says the contract is complete, and take its warnings seriously:
+**Backend** is for a scenario that a page alone cannot settle. Ask of each: could all of **See** and **Lasts** be right while
+something behind it is wrong? Money at a payment provider, a mail, an invoice, stock, a status that a webhook or a job
+changes later, another system that gets the data. Then say what has to be true there, with its value. Look for a test that checks it, and open it: if it does,
+end with "Checked by" and its path. If not, leave that out, and the user gets a warning. Never name a test that you have not
+seen check it. Where the page reads back all that was saved, leave the line out, or write "none" if the request is a `(with ...)`: a warning on everything means nothing.
+
+Then run this until it says the contract is complete, and take its warnings seriously. Only the one about a backend test may stay:
 
     node <kit>/checks/verify-flow.js --contract <path> --check
 
 ## Report
 
-The path, one line per scenario, the questions you could not answer, and any bug you saw on the way.
+The path, one line per scenario, which of them need a backend test that is not there, the questions you could not answer, and any bug you saw on the way.

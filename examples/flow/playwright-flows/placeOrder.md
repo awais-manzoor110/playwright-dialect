@@ -34,6 +34,7 @@
 - **Lasts:** after a reload the list says that $42.00 was paid
 - **Request:** `POST /api/orders` (with payment)
 - **Catches:** the order is saved and its payment is not, or with another amount
+- **Backend:** the payment provider holds $42.00 for this order
 
 ## the amount is taken for granted
 
@@ -42,6 +43,7 @@
 - **Lasts:** after a reload the list says that $42.00 was paid
 - **Request:** `POST /api/orders` (with payment)
 - **Catches:** the same bug, if only the test looked at the amount
+- **Backend:** none, the scenario above asks for it
 
 ## the payment is taken for granted
 
@@ -50,6 +52,7 @@
 - **Lasts:** after a reload the list says that the order is paid
 - **Request:** `POST /api/orders` (with payment)
 - **Catches:** the same bug, if only the test looked at the payment
+- **Backend:** none, the scenario above asks for it
 
 ## a declined card is named as the reason
 
